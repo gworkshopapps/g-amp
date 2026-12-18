@@ -213,11 +213,22 @@ fn crash_log(data: &std::path::Path) -> Option<String> {
     let write = path.clone();
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if info.location().is_some_and(|l| only_media_keys(l.file())) {
+            log::info!("media keys unavailable: {info}");
+            return;
+        }
         let text = format!("Gamp {} crashed: {info}\n", env!("CARGO_PKG_VERSION"));
         let _ = std::fs::write(&write, text.replace('\n', " ").trim().to_owned() + "\n");
         prev(info);
     }));
     last.map(|t| format!("CAN'T GO ON (CRASHED LAST TIME): {}", t.trim().trim_start_matches(&format!("Gamp {} crashed: ", env!("CARGO_PKG_VERSION")))))
+}
+
+/// Linux media keys run on souvlaki's own thread, which panics when D-Bus
+/// fails (no session bus, or another Gamp has the name). Only that thread
+/// ends and Gamp plays on, so it isn't a crash.
+fn only_media_keys(file: &str) -> bool {
+    file.contains("/souvlaki-") && file.ends_with("/mpris/zbus.rs")
 }
 
 fn main() -> anyhow::Result<()> {
@@ -318,5 +329,29 @@ mod finder {
             let types = if cfg!(target_arch = "aarch64") { c"B@:@B" } else { c"c@:@c" };
             objc2::ffi::class_addMethod(class as *const AnyClass as *mut AnyClass, sel!(applicationShouldHandleReopen:hasVisibleWindows:), std::mem::transmute::<_, Imp>(r), types.as_ptr());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn lost_media_keys_are_not_a_crash() {
+        assert!(super::only_media_keys("/home/ann/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/souvlaki-0.8.3/src/platform/mpris/zbus.rs"));
+        assert!(!super::only_media_keys("apps/gamp/src/media.rs"));
+        assert!(!super::only_media_keys("/home/ann/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zbus-3.15.2/src/connection.rs"));
+    }
+
+    /// The real thing: where there is no session bus (CI, containers) the thread ends and no crash is kept.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_session_bus_leaves_no_crash_log() {
+        let dir = std::env::temp_dir().join(format!("gamp-nobus-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(super::crash_log(&dir).is_none());
+        let _media = crate::media::Media::start(None);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let kept = dir.join("crash.log").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!kept);
     }
 }
