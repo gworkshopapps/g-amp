@@ -143,21 +143,32 @@ pub async fn rescan() -> Status {
         s.status.scanned = 0;
         s.status.errors = 0;
     }
-    let folders = store::config().await.folders;
     let st2 = st.clone();
     tokio::spawn(async move {
-        let st3 = st2.clone();
-        let result = tokio::task::spawn_blocking(move || scan(&st3, &folders)).await;
-        if let Err(e) = result {
-            log::error!("scan failed: {e}");
-        }
-        {
+        loop {
+            let folders = store::config().await.folders;
+            let (st3, scanned) = (st2.clone(), folders.clone());
+            let result = tokio::task::spawn_blocking(move || scan(&st3, &folders)).await;
+            if let Err(e) = result {
+                log::error!("scan failed: {e}");
+            }
+            {
+                let mut s = st2.lock().unwrap();
+                s.status.scanning = false;
+                s.status.found = s.tracks.len() as u64;
+                s.status.finished_at = Some(now_ms());
+            }
+            persist(&st2).await;
+            // Folders added or removed meanwhile were turned away: their turn.
+            if store::config().await.folders == scanned {
+                break;
+            }
             let mut s = st2.lock().unwrap();
-            s.status.scanning = false;
-            s.status.found = s.tracks.len() as u64;
-            s.status.finished_at = Some(now_ms());
+            if std::mem::replace(&mut s.status.scanning, true) {
+                break; // Another scan began, with the new folders.
+            }
+            (s.status.scanned, s.status.errors) = (0, 0);
         }
-        persist(&st2).await;
     });
     st.lock().unwrap().status.clone()
 }
@@ -214,15 +225,20 @@ fn read_track(path: &Path, size: u64, mtime: f64) -> (Track, bool) {
 
 fn scan(state: &Arc<Mutex<State>>, folders: &[PathBuf]) {
     let mut seen = HashSet::new();
+    let mut unread: Vec<PathBuf> = Vec::new();
     for folder in folders {
         let walker = walkdir::WalkDir::new(folder).follow_links(true).into_iter().filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
             e.depth() == 0 || !(name.starts_with('.') || SKIP_DIRS.contains(&name.as_ref()))
         });
         for entry in walker {
-            let Ok(entry) = entry else {
-                state.lock().unwrap().status.errors += 1;
-                continue;
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    state.lock().unwrap().status.errors += 1;
+                    unread.extend(e.path().map(Path::to_path_buf));
+                    continue;
+                }
             };
             if !entry.file_type().is_file() || !is_audio(entry.path()) {
                 continue;
@@ -257,12 +273,48 @@ fn scan(state: &Arc<Mutex<State>>, folders: &[PathBuf]) {
         }
     }
     // Forget files that are gone, but only under folders that answered: a
-    // share that is not mounted right now must not empty the library.
-    let reachable: Vec<&PathBuf> = folders.iter().filter(|f| f.exists()).collect();
+    // share that is not mounted right now (its folder missing, or there but
+    // empty) must not empty the library, nor one that can't be read.
+    unread.extend(folders.iter().filter(|f| std::fs::read_dir(f).map_or(true, |mut d| d.next().is_none())).cloned());
     let mut s = state.lock().unwrap();
     s.tracks.retain(|id, t| {
         let configured = folders.iter().any(|f| t.path.starts_with(f));
-        let under_reachable = reachable.iter().any(|f| t.path.starts_with(f));
-        configured && (!under_reachable || seen.contains(id))
+        configured && (seen.contains(id) || unread.iter().any(|f| t.path.starts_with(f)))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_share_that_is_not_there_keeps_its_tracks() {
+        let root = std::env::temp_dir().join(format!("gamp-scan-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("1.mp3"), b"x").unwrap();
+            std::fs::write(d.join("2.mp3"), b"x").unwrap();
+        }
+        let st = Arc::new(Mutex::new(State { tracks: HashMap::new(), status: Status::default() }));
+        let count = || st.lock().unwrap().tracks.len();
+        let folders = [a.clone(), b.clone()];
+        scan(&st, &folders);
+        assert_eq!(count(), 4);
+        // Not mounted: the folder is there, empty; or it's gone.
+        std::fs::remove_file(a.join("1.mp3")).unwrap();
+        std::fs::remove_file(a.join("2.mp3")).unwrap();
+        scan(&st, &folders);
+        assert_eq!(count(), 4);
+        std::fs::remove_dir(&a).unwrap();
+        scan(&st, &folders);
+        assert_eq!(count(), 4);
+        // A deleted file is forgotten, and so is a folder taken off the list.
+        std::fs::remove_file(b.join("1.mp3")).unwrap();
+        scan(&st, &folders);
+        assert_eq!(count(), 3);
+        scan(&st, &[b.clone()]);
+        assert_eq!(count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

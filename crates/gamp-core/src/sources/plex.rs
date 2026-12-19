@@ -133,10 +133,11 @@ pub async fn connect_manual(acc: &mut Account) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Finds an address that answers right now.
+/// Finds an address that answers right now. The token stays out of it (this
+/// page needs none): away from home, a home address can be someone else's.
 async fn pick(acc: &mut Account) -> Result<(), ApiError> {
     for url in acc.alt_urls.clone() {
-        let req = plex_headers(insecure_client().get(format!("{url}/identity")), &acc.token).timeout(Duration::from_secs(4));
+        let req = plex_headers(acc.http().get(format!("{url}/identity")), "").timeout(Duration::from_secs(4));
         if matches!(req.send().await, Ok(r) if r.status().is_success()) {
             acc.url = url;
             return Ok(());

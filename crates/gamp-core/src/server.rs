@@ -130,17 +130,22 @@ pub fn router(port: u16, page: Router) -> Router {
         .fallback_service(page)
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let o = o.clone();
-            async move { same_origin_only(o, req, next).await }
+            async move { own_pages_only(o, port, req, next).await }
         }))
 }
 
 /// A web page you happen to visit must not drive this server through your
-/// browser, so requests that name another origin are refused.
-async fn same_origin_only(own: String, req: Request, next: Next) -> Response {
-    if let Some(o) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        if o != own && o != "null" {
-            return err(StatusCode::FORBIDDEN, "Forbidden origin").into_response();
-        }
+/// browser, so requests that name another origin are refused. "null" is
+/// another origin too: a sandboxed frame on any site sends it. And the
+/// address asked for must be this computer's, or a site whose name is
+/// re-pointed at 127.0.0.1 would count as its own origin.
+async fn own_pages_only(own: String, port: u16, req: Request, next: Next) -> Response {
+    let ours = {
+        let named = |h: header::HeaderName| req.headers().get(h).map(|v| v.to_str().unwrap_or("?"));
+        named(header::HOST).is_some_and(|h| h == format!("{HOST}:{port}") || h == format!("localhost:{port}")) && named(header::ORIGIN).is_none_or(|o| o == own)
+    };
+    if !ours {
+        return err(StatusCode::FORBIDDEN, "Forbidden origin").into_response();
     }
     next.run(req).await
 }
@@ -181,7 +186,15 @@ struct ConfigPatch {
 }
 
 async fn post_config(Json(patch): Json<ConfigPatch>, dropbox_redirect: String) -> Result<Json<Value>, ApiError> {
+    // Asked first: the settings must not be held, going stale, while
+    // SoundCloud answers.
+    let soundcloud = match patch.soundcloud_profile.as_deref().map(str::trim) {
+        Some("") => Some((0, String::new())),
+        Some(p) => Some((crate::soundcloud_web::user_id(p).await?, p.to_owned())),
+        None => None,
+    };
     let mut c = store::config().await;
+    let before = c.folders.clone();
     if let Some(folders) = patch.folders {
         let mut out: Vec<PathBuf> = Vec::new();
         for f in folders {
@@ -192,15 +205,17 @@ async fn post_config(Json(patch): Json<ConfigPatch>, dropbox_redirect: String) -
         }
         c.folders = out;
     }
-    if let Some(p) = patch.soundcloud_profile {
-        let p = p.trim().to_owned();
-        c.soundcloud_user = if p.is_empty() { 0 } else { crate::soundcloud_web::user_id(&p).await? };
-        c.soundcloud_profile = p;
+    if let Some((user, profile)) = soundcloud {
+        (c.soundcloud_user, c.soundcloud_profile) = (user, profile);
     }
     if let Some(k) = patch.dropbox_key {
         c.dropbox_key = k.trim().to_owned();
     }
+    let changed = c.folders != before;
     store::save_config(c).await?;
+    if changed {
+        library::rescan().await;
+    }
     Ok(Json(public_config(dropbox_redirect).await))
 }
 
@@ -420,4 +435,32 @@ async fn spotify_login() -> Redirect {
 
 pub async fn serve(port: u16) -> anyhow::Result<tokio::net::TcpListener> {
     Ok(tokio::net::TcpListener::bind((HOST, port)).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Other sites must not reach the server through your browser, under
+    /// their own name re-pointed here or from a sandboxed frame ("null").
+    #[tokio::test]
+    async fn only_gamps_own_pages_get_in() {
+        let listener = tokio::net::TcpListener::bind((HOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, router(port, Router::new())).await });
+        let ask = |host: String, from: Option<String>| async move {
+            let mut r = reqwest::Client::new().get(format!("{}/media/test-tone.wav", origin(port))).header("Host", host);
+            if let Some(o) = from {
+                r = r.header("Origin", o);
+            }
+            r.send().await.unwrap().status().as_u16()
+        };
+        let own = format!("{HOST}:{port}");
+        assert_eq!(ask(own.clone(), None).await, 200);
+        assert_eq!(ask(own.clone(), Some(origin(port))).await, 200);
+        assert_eq!(ask(format!("localhost:{port}"), None).await, 200);
+        assert_eq!(ask(format!("evil.example:{port}"), None).await, 403);
+        assert_eq!(ask(own.clone(), Some("null".into())).await, 403);
+        assert_eq!(ask(own, Some("https://evil.example".into())).await, 403);
+    }
 }

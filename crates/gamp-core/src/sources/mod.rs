@@ -262,7 +262,10 @@ pub fn bad_gateway(msg: impl Into<String>) -> ApiError {
 }
 
 /// A network failure, said plainly.
+/// Never with the address: some carry a password or a token, and this text
+/// can end up in a problem report.
 pub fn unreachable(name: &str, e: reqwest::Error) -> ApiError {
+    let e = e.without_url();
     let why = if e.is_timeout() {
         "it took too long to answer".to_owned()
     } else if e.is_connect() {
@@ -810,5 +813,20 @@ mod tests {
         assert_eq!(fix_type("audio/mpeg; charset=x", ""), "audio/mpeg");
         assert_eq!(stem("Song.flac"), "Song");
         assert!(is_audio("a.MP3") && !is_audio("cover.jpg"));
+    }
+
+    /// Addresses can carry a password, and errors can end up in a report.
+    #[tokio::test]
+    async fn errors_never_show_the_address() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                drop(l.accept().await);
+            }
+        });
+        let e = reqwest::Client::new().get(format!("http://127.0.0.1:{port}/login?passwd=hunter2")).send().await.unwrap_err();
+        let said = unreachable("DiskStation", e).1;
+        assert!(said.contains("DiskStation") && !said.contains("hunter2") && !said.contains("passwd"), "{said}");
     }
 }
