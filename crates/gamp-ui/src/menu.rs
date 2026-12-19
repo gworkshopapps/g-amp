@@ -177,5 +177,12 @@ mod tests {
         if let Ok(dir) = std::env::var("GAMP_SNAPSHOTS") {
             f.to_image().save(format!("{dir}/menu.png")).unwrap();
         }
+        let mut f2 = Frame::new(1, 1);
+        f2.set_scale(2);
+        draw(&mut f2, &items, Some(0));
+        assert_eq!((f2.width, f2.height), (w * 2, h * 2));
+        if let Ok(dir) = std::env::var("GAMP_SNAPSHOTS") {
+            f2.to_image().save(format!("{dir}/menu@2x.png")).unwrap();
+        }
     }
 }

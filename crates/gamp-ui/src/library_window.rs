@@ -292,17 +292,14 @@ pub(crate) fn field(frame: &mut Frame, skin: &Skin, r: R, f: &Field) {
     let before: String = shown.chars().take(f.caret).collect();
     let caret_x = font::measure(&before, PX, false);
     let shift = (caret_x - (r.2 - 10)).max(0);
-    let mut sub = Frame::new((r.2 - 6).max(1) as u32, r.3 as u32);
-    sub.fill(0, 0, sub.width as i32, sub.height as i32, argb(st.normal_bg));
+    let sw = (r.2 - 6).max(1);
+    let mut sub = Frame::new_like(frame, sw as u32, r.3 as u32);
+    sub.fill(0, 0, sw, r.3, argb(st.normal_bg));
     font::draw(&mut sub, 2 - shift, base - r.1, &shown, PX, st.normal, 4000, false);
     if f.focused {
         sub.fill(2 - shift + caret_x, 2, 1, r.3 - 4, argb(st.current));
     }
-    for y in 1..r.3 - 1 {
-        for x in 0..sub.width as i32 {
-            frame.put(r.0 + 3 + x, r.1 + y, sub.pixels[(y as u32 * sub.width + x as u32) as usize]);
-        }
-    }
+    frame.copy_from(&sub, 0, 1, sw, r.3 - 2, r.0 + 3, r.1 + 1);
 }
 
 pub(crate) fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
@@ -540,12 +537,7 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
         let scroll = v.form_scroll.min(max_form_scroll(skin, v)).max(0);
         let total = form(&mut sub, skin, area, items, scroll, &v.pressed, &mut form_hots);
         // Clip the form to its panel.
-        for y in area.1..area.1 + area.3 {
-            for x in area.0..area.0 + area.2 {
-                let i = (y as u32 * frame.width + x as u32) as usize;
-                frame.pixels[i] = sub.pixels[i];
-            }
-        }
+        frame.copy_from(&sub, area.0, area.1, area.2, area.3, area.0, area.1);
         hots.extend(form_hots.into_iter().filter(|(_, r)| r.1 >= area.1 && r.1 + r.3 <= area.1 + area.3));
         if total > area.3 {
             // A thin scroll indicator.

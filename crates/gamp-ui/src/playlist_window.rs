@@ -332,5 +332,13 @@ mod tests {
         if let Ok(dir) = std::env::var("GAMP_SNAPSHOTS") {
             f.to_image().save(format!("{dir}/playlist.png")).unwrap();
         }
+        // Twice as big: the same layout, letters drawn from the outlines.
+        let mut f2 = Frame::new(1, 1);
+        f2.set_scale(2);
+        draw(&mut f2, &skin, &v);
+        assert_eq!((f2.width, f2.height, f2.layout_size()), (550, (116 + 87) * 2, (275, 116 + 87)));
+        if let Ok(dir) = std::env::var("GAMP_SNAPSHOTS") {
+            f2.to_image().save(format!("{dir}/playlist@2x.png")).unwrap();
+        }
     }
 }

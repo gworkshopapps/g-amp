@@ -112,7 +112,7 @@ impl App {
         let mut px = d.engine.out.clone();
         // The preset's name, briefly, after a change.
         if d.name_until.is_some_and(|t| now < t) {
-            let mut label = Frame { width: ew as u32, height: eh as u32, pixels: px };
+            let mut label = Frame { width: ew as u32, height: eh as u32, pixels: px, scale: 1 };
             let name = d.engine.preset_name();
             gamp_ui::font::draw(&mut label, 7, eh as i32 - 7, name, 12.0, [0, 0, 0], ew as i32, true);
             gamp_ui::font::draw(&mut label, 6, eh as i32 - 8, name, 12.0, [255, 226, 120], ew as i32, true);

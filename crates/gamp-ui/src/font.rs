@@ -158,7 +158,11 @@ fn blend(dst: u32, color: [u8; 3], a: u8) -> u32 {
 
 /// Draws `text` with its baseline at `y`, clipped to `[x, x + max_w)`.
 /// Returns the width drawn.
+/// All in layout pixels; on a frame of scale `k` the letters are drawn
+/// `k`× as big from the outlines, not enlarged.
 pub fn draw(frame: &mut Frame, x: i32, y: i32, text: &str, px: f32, color: [u8; 3], max_w: i32, bold: bool) -> i32 {
+    let k = frame.scale.max(1) as i32;
+    let (x, y, max_w, px) = (x * k, y * k, max_w * k, px * k as f32);
     let mut pen = x as f32;
     let limit = x + max_w;
     for c in text.chars() {
@@ -184,7 +188,7 @@ pub fn draw(frame: &mut Frame, x: i32, y: i32, text: &str, px: f32, color: [u8; 
         }
         pen += m.advance_width;
     }
-    (pen - x as f32).round() as i32
+    ((pen - x as f32) / k as f32).round() as i32
 }
 
 /// `text` shortened with "…" to fit `max_w`.

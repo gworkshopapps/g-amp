@@ -457,7 +457,24 @@ impl App {
         }
     }
 
+    /// Frame pixels per layout pixel for window `k`: the screen's pixels
+    /// per point times the size setting, rounded up to a whole number (a
+    /// frame bigger than the window is shrunk to it, which stays sharp).
+    /// Letters are drawn from their outlines at that size and lines land
+    /// on whole pixels. G-Drop draws its own pixels and stays at 1×.
+    fn frame_scale(&self, k: Kind) -> u32 {
+        if k == Kind::Vis {
+            return 1;
+        }
+        let sf = self.win(k).and_then(|w| w.window.as_ref()).map_or(1.0, |w| w.scale_factor());
+        ((sf * self.zoom() - 0.02).ceil() as u32).clamp(1, 4)
+    }
+
     pub fn redraw(&mut self, k: Kind) {
+        let n = self.frame_scale(k);
+        if let Some(w) = self.win_mut(k).filter(|w| w.frame.scale != n) {
+            w.frame.set_scale(n);
+        }
         let (skin, main, eq, pl) = (&self.skin, &self.main, &self.eq, &self.pl);
         match k {
             Kind::Main => {
@@ -2548,7 +2565,7 @@ impl App {
 
     fn menu_hover(&mut self, level: usize, x: i32, y: i32, el: Option<&ActiveEventLoop>) {
         let Some(m) = self.menus.get_mut(level) else { return };
-        let width = m.win.frame.width as i32;
+        let width = m.win.frame.layout_size().0 as i32;
         let hover = menu::hit(&m.items, x, y, width);
         if hover == m.hover {
             return;
@@ -2572,7 +2589,7 @@ impl App {
     fn menu_release(&mut self, level: usize, el: Option<&ActiveEventLoop>) {
         let Some(m) = self.menus.get(level) else { return };
         let (x, y) = m.win.cursor;
-        let Some(i) = menu::hit(&m.items, x, y, m.win.frame.width as i32) else { return };
+        let Some(i) = menu::hit(&m.items, x, y, m.win.frame.layout_size().0 as i32) else { return };
         match m.items[i].clone() {
             Item::Action { id, enabled: true, .. } => {
                 self.close_menus();

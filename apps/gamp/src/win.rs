@@ -112,11 +112,13 @@ pub struct Win {
     /// Fully covered or on another Space: nothing to draw for.
     pub occluded: bool,
     pub dirty: bool,
+    /// Shrinks a frame drawn bigger than the window (kept for its sizes).
+    shrink: Option<gamp_ui::frame::Resampler>,
 }
 
 impl Win {
     pub fn headless() -> Win {
-        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true }
+        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, shrink: None }
     }
 
     /// A borderless window `size` logical pixels big at `pos` (desktop units).
@@ -276,7 +278,9 @@ impl Win {
             }
             None => (self.frame.width as f64, self.frame.height as f64),
         };
-        self.cursor = ((x * self.frame.width as f64 / ww) as i32, (y * self.frame.height as f64 / wh) as i32);
+        // In layout pixels, however many frame pixels each one has.
+        let (lw, lh) = self.frame.layout_size();
+        self.cursor = ((x * lw as f64 / ww) as i32, (y * lh as f64 / wh) as i32);
     }
 
     /// Pointer position on the screen, desktop units.
@@ -326,6 +330,20 @@ impl Win {
         // Each window pixel takes the frame pixels it covers, in proportion:
         // whole-number sizes stay perfectly sharp, and the sizes between
         // (110%, 150%...) get even pixels, with only the edges blended.
+        // A frame drawn bigger than the window (150% is drawn at 200%):
+        // shrunk by area, which keeps it sharp.
+        if overlay.is_none() && fw > bw && fh > bh && self.frame.scale > 1 {
+            let r = match self.shrink.take() {
+                Some(r) if r.from == (fw, fh) && r.to == (bw, bh) => r,
+                _ => gamp_ui::frame::Resampler::new((fw, fh), (bw, bh)),
+            };
+            let r = self.shrink.insert(r);
+            r.run(&self.frame.pixels, &mut buf);
+            buf.iter_mut().for_each(|p| *p &= 0x00FF_FFFF);
+            let _ = buf.present();
+            self.dirty = false;
+            return;
+        }
         let cols = taps(bw, fw);
         let rows = taps(bh, fh);
         for (y, &(sy0, sy1, fy)) in rows.iter().enumerate() {

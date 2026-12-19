@@ -309,7 +309,7 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) {
                 // Between minutes and seconds too, unless the skin has one
                 // (anything bright there, in any shade).
                 let lum = |p: u32| (p >> 16 & 0xFF) * 3 + (p >> 8 & 0xFF) * 6 + (p & 0xFF);
-                let lit = (26..39).any(|y| (69..78).any(|x| lum(frame.pixels[(y * WIDTH as i32 + x) as usize]) * 2 > lum(c)));
+                let lit = (26..39).any(|y| (69..78).any(|x| lum(frame.get(x, y)) * 2 > lum(c)));
                 if !lit {
                     frame.fill(72, 29, 2, 2, c);
                     frame.fill(72, 34, 2, 2, c);
