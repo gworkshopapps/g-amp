@@ -217,3 +217,82 @@ fn speed_plays_faster_and_keeps_the_place() {
     assert!(after >= before - 0.05 && after < before + 0.6, "{before} -> {after}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Paused in the last seconds, with the whole track already decoded: Play goes on.
+#[test]
+fn play_goes_on_after_a_pause_near_the_end() {
+    let dir = std::env::temp_dir().join(format!("gamp-audio-endpause-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.wav");
+    tone(&a, 2.0, 48000, 440.0);
+    let p = Player::new(OutputKind::Null).unwrap();
+    p.load(Input::file(&a).unwrap(), true);
+    wait_for(&p, 15.0, |e| matches!(e, Event::Started { .. }));
+    std::thread::sleep(Duration::from_millis(300));
+    p.pause();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(p.status().state, State::Paused);
+    p.play();
+    wait_for(&p, 20.0, |e| matches!(e, Event::Finished { .. }));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A track shorter than the crossfade into it: the one after still plays.
+#[test]
+fn a_crossfade_into_a_short_track_moves_on() {
+    let dir = std::env::temp_dir().join(format!("gamp-audio-short-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b, c) = (dir.join("a.wav"), dir.join("b.wav"), dir.join("c.wav"));
+    tone(&a, 4.0, 48000, 440.0);
+    tone(&b, 0.5, 48000, 660.0);
+    tone(&c, 1.0, 48000, 880.0);
+    let p = Player::new(OutputKind::Null).unwrap();
+    p.set_crossfade(1.0);
+    p.load(Input::file(&a).unwrap(), true);
+    let b = p.queue(Input::file(&b).unwrap());
+    wait_for(&p, 30.0, |e| matches!(e, Event::Started { id, .. } if *id == b));
+    let c = p.queue(Input::file(&c).unwrap());
+    wait_for(&p, 30.0, |e| matches!(e, Event::Started { id, .. } if *id == c));
+    wait_for(&p, 30.0, |e| matches!(e, Event::Finished { id } if *id == c));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// One sample that isn't a number must not silence the tracks after it.
+#[test]
+fn a_bad_sample_does_not_silence_what_follows() {
+    let dir = std::env::temp_dir().join(format!("gamp-audio-nan-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+    let frames = 24000u32;
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + frames * 4).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&3u16.to_le_bytes()); // float
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&48000u32.to_le_bytes());
+    w.extend_from_slice(&(48000u32 * 4).to_le_bytes());
+    w.extend_from_slice(&4u16.to_le_bytes());
+    w.extend_from_slice(&32u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(frames * 4).to_le_bytes());
+    for i in 0..frames {
+        w.extend_from_slice(&if i == 5000 { f32::NAN } else { 0.1 }.to_le_bytes());
+    }
+    std::fs::write(&a, w).unwrap();
+    tone(&b, 2.0, 48000, 440.0);
+    let p = Player::new(OutputKind::Null).unwrap();
+    p.load(Input::file(&a).unwrap(), true);
+    let next = p.queue(Input::file(&b).unwrap());
+    wait_for(&p, 20.0, |e| matches!(e, Event::Started { id, .. } if *id == next));
+    // The tone is heard (a busy machine runs the silent output slowly).
+    let until = Instant::now() + Duration::from_secs(10);
+    let mut wave = vec![0f32; 512];
+    while Instant::now() < until && !(wave.iter().all(|v| v.is_finite()) && wave.iter().any(|v| *v < -0.1)) {
+        std::thread::sleep(Duration::from_millis(20));
+        p.waveform(&mut wave);
+    }
+    assert!(wave.iter().all(|v| v.is_finite()) && wave.iter().any(|v| *v < -0.1), "{:?}", &wave[..8]);
+    std::fs::remove_dir_all(&dir).ok();
+}

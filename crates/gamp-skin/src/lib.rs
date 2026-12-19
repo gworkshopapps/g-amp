@@ -197,7 +197,12 @@ impl Skin {
             }
         }
         if let Some(base) = base {
+            let own_digits = sheets.contains_key("NUMBERS");
             for (sheet, img) in &base.sheets {
+                // The optional second set of digits would hide the skin's own.
+                if *sheet == "NUMS_EX" && own_digits {
+                    continue;
+                }
                 sheets.entry(sheet).or_insert_with(|| img.clone());
             }
         }
@@ -303,5 +308,20 @@ mod tests {
         for name in ["MAIN_WINDOW_BACKGROUND", "MAIN_PLAY_BUTTON", "MAIN_VOLUME_THUMB", "EQ_WINDOW_BACKGROUND", "PLAYLIST_TOP_TILE", "GEN_TOP_LEFT", "CHARACTER_65", "DIGIT_0"] {
             assert!(s.sprite(name).is_some(), "missing sprite {name}");
         }
+    }
+
+    #[test]
+    fn a_skin_shows_its_own_digits() {
+        let skin = |file: &str| {
+            let mut bmp = std::io::Cursor::new(Vec::new());
+            RgbaImage::new(99, 13).write_to(&mut bmp, image::ImageFormat::Png).unwrap();
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            z.start_file(file, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, bmp.get_ref()).unwrap();
+            Skin::from_wsz_inner(z.finish().unwrap().get_ref(), Some(&Skin::default_skin())).unwrap()
+        };
+        // The default skin's second set must not hide them.
+        assert!(!skin("numbers.png").has("NUMS_EX"));
+        assert!(skin("other.png").has("NUMS_EX"));
     }
 }

@@ -292,6 +292,7 @@ impl Source {
             Source::Pcm(p) => match p.chunks.recv() {
                 Ok(chunk) => {
                     to_stereo(&chunk, p.info.channels as usize, out);
+                    sane(out);
                     Ok(Some(()))
                 }
                 Err(_) => Ok(None),
@@ -344,6 +345,7 @@ impl Source {
                 if m.gain != 1.0 {
                     out.iter_mut().for_each(|s| *s *= m.gain);
                 }
+                sane(out);
                 return Ok(Some(()));
             },
         }
@@ -453,6 +455,12 @@ fn replay_gain(tags: &[Tag]) -> f32 {
         Some(peak) if peak > 0.0 => gain.min(1.0 / peak),
         _ => gain,
     }
+}
+
+/// A damaged float file can hold samples that aren't numbers; one would stay
+/// in the equalizer's memory and silence everything after it.
+fn sane(samples: &mut [f32]) {
+    samples.iter_mut().for_each(|s| *s = if s.is_finite() { s.clamp(-16.0, 16.0) } else { 0.0 });
 }
 
 /// Interleaved audio with any channel count to stereo.

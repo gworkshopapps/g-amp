@@ -194,11 +194,17 @@ impl Player {
         id
     }
 
-    /// Whether `key` is queued and not yet heard. Asking for it again would
+    /// The id of `key` if it's queued and not yet heard. Asking for it again would
     /// play it twice when it's already decoding behind the heard track.
-    pub fn is_queued(&self, key: &str) -> bool {
+    pub fn is_queued(&self, key: &str) -> Option<u64> {
+        let id = self.queued_track()?;
+        self.queued.lock().unwrap().as_ref().is_some_and(|(_, k)| k == key).then_some(id)
+    }
+
+    /// The track queued with a key and not heard yet.
+    pub fn queued_track(&self) -> Option<u64> {
         let heard = self.status().track.unwrap_or(0);
-        self.queued.lock().unwrap().as_ref().is_some_and(|(id, k)| k == key && *id > heard)
+        self.queued.lock().unwrap().as_ref().map(|(id, _)| *id).filter(|id| *id > heard)
     }
 
     /// Forgets the queued next track: playback stops when this one ends
@@ -630,7 +636,8 @@ impl Worker {
                 }
             }
             Cmd::Play => {
-                if self.current.is_some() {
+                // Decoded to its end, but with seconds still to be heard: it plays on.
+                if self.current.is_some() || self.timeline.lock().unwrap().end.is_some() {
                     self.set_state(State::Playing);
                 }
             }
@@ -718,6 +725,10 @@ impl Worker {
             r.flush(|s| rest.extend_from_slice(s));
             r.reset();
             self.route(&rest);
+        }
+        // Shorter than the crossfade into it: the last track's end stops here too.
+        if self.mixing {
+            (self.tail, self.mixed, self.mixing) = (Vec::new(), 0, false);
         }
         // ponytail: the stretcher's last few milliseconds are dropped at a track's end.
         self.stretch.reset();
