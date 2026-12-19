@@ -230,7 +230,8 @@ impl App {
         let entries: Vec<Entry> = s
             .tracks
             .iter()
-            .filter(|t| t.url.is_some() || t.path.as_ref().is_some_and(|p| p.exists()))
+            // Files that are missing stay: their drive may just not be connected.
+            .filter(|t| t.url.is_some() || t.path.is_some())
             .map(|t| Entry {
                 path: t.path.clone().unwrap_or_default(),
                 url: t.url.clone(),
@@ -246,6 +247,7 @@ impl App {
         if !entries.is_empty() {
             self.playlist.set(entries);
             self.playlist.current = s.current.min(self.playlist.entries.len() - 1);
+            self.playlist.reshuffle();
             self.sync_playlist();
             self.pl.reveal(self.playlist.current);
             self.update_title();

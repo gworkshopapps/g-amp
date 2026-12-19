@@ -59,6 +59,12 @@ impl App {
         }
         match cmd {
             "status" => {}
+            // Started again while open: its windows come forward.
+            "show" => {
+                if let Some(p) = &self.proxy {
+                    let _ = p.send_event(UserEvent::Reopen);
+                }
+            }
             "play" => match a["n"].as_u64() {
                 Some(n) if n >= 1 && (n as usize) <= self.playlist.entries.len() => self.play_index(n as usize - 1),
                 Some(n) => return Err(format!("There's no row {n}: the playlist has {}.", self.playlist.entries.len())),
@@ -199,6 +205,21 @@ fn call(cmd: &str, args: Value, mcp: bool) -> Result<Value, Fail> {
         Some(v) => Ok(v.clone()),
         None => Err(Fail::No(r["error"].as_str().unwrap_or("Gamp said no.").to_owned())),
     }
+}
+
+/// Gives `files` to the Gamp that's already open (with none, its windows
+/// come forward). False when there isn't one. Two at once would play over
+/// each other and save over each other's playlist.
+pub fn hand_over(files: &[PathBuf]) -> bool {
+    // Nobody on the port: no wait for an answer that won't come.
+    if std::net::TcpListener::bind((gamp_core::server::HOST, gamp_core::port())).is_ok() {
+        return false;
+    }
+    if files.is_empty() {
+        return call("show", json!({}), false).is_ok();
+    }
+    let items: Vec<PathBuf> = files.iter().map(|f| std::path::absolute(f).unwrap_or_else(|_| f.clone())).collect();
+    call("open", json!({ "items": items }), false).is_ok()
 }
 
 /// `gamp <command> ...`: runs it and gives the exit code; `None` when the

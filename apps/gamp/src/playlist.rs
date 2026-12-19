@@ -326,6 +326,25 @@ impl Playlist {
             for i in (1..n).rev() {
                 self.order.swap(i, (xorshift(&mut seed) % (i as u64 + 1)) as usize);
             }
+            // The playing track comes first, so every other one is still to come.
+            let at = self.pos();
+            self.order.swap(0, at);
+        }
+    }
+
+    /// Goes to entry `i`, picked by hand. Shuffling, the ones not played yet
+    /// still follow it.
+    pub fn pick(&mut self, i: usize) {
+        let at = self.pos();
+        let first = at == 0;
+        if self.shuffle && !first && i != self.current {
+            self.order.retain(|x| *x != i);
+            let at = self.pos();
+            self.order.insert(at + 1, i);
+        }
+        self.current = i;
+        if self.shuffle && first {
+            self.reshuffle();
         }
     }
 
@@ -549,5 +568,26 @@ mod html_tests {
         assert!(page.contains("<li>X - A &lt;b&gt; <span class=\"time\">(1:30)</span></li>"));
         assert!(page.contains("<li>Station</li>"));
         assert_eq!(length_text(3661.0), "1 hour 1 minute 1 second");
+    }
+
+    #[test]
+    fn shuffle_plays_every_song_once() {
+        for _ in 0..50 {
+            let mut p = Playlist { shuffle: true, ..Default::default() };
+            p.set((0..10).map(|i| Entry { path: PathBuf::from(format!("/{i}.mp3")), ..Default::default() }).collect());
+            p.pick(7);
+            let mut seen = std::collections::BTreeSet::from([p.current]);
+            for n in 0.. {
+                if n == 3 {
+                    // One picked by hand part way: the others still come.
+                    let i = (0..10).find(|i| !seen.contains(i)).unwrap();
+                    p.pick(i);
+                } else if !p.next() {
+                    break;
+                }
+                assert!(seen.insert(p.current), "{} played twice", p.current);
+            }
+            assert_eq!(seen.len(), 10);
+        }
     }
 }

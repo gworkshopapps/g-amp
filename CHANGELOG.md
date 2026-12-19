@@ -2,6 +2,23 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+Sharp at every size, and a lot of playback fixes.
+
+- **Sharp at every size:** at 110% to 300%, and on high-resolution screens, text in the playlist, library and menus is drawn at the size it shows instead of being stretched (thanks to JasiuHimself).
+- **One Gamp at a time:** opening a song while Gamp is open plays it there, instead of starting a second Gamp that could replace your saved playlist (Windows and Linux).
+- Removing or moving songs while one plays no longer stops the music after it or shows the wrong title.
+- A missing or damaged file is skipped instead of ending the playlist, and songs on a drive that isn't connected stay in the playlist.
+- Shuffle plays every song once before it stops.
+- Gapless albums have no gap when the sound card runs at another sample rate.
+- Play works again after a pause in a track's last seconds; a crossfade into a very short track no longer stops playback; a damaged file can't silence the songs after it.
+- Skins with their own number font show it in the time display.
+- A folder added in Settings is always scanned, and a network share that isn't connected keeps its songs in the library.
+- Growing Gamp can't push its windows off the screen.
+- **Security:** other websites can't reach Gamp's local server, error messages never include a server's address or sign-in, and looking for your Plex server never sends your sign-in to an address that hasn't been checked.
+- Linux: missing media keys are no longer reported as a crash.
+
 ## 0.3.38 (2026-12-17)
 
 Control Gamp from a terminal or an AI assistant, and an update you can't miss.

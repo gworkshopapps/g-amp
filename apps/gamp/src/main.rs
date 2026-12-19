@@ -244,6 +244,10 @@ fn main() -> anyhow::Result<()> {
         println!("Gamp {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    let files: Vec<PathBuf> = args.iter().filter(|a| !a.starts_with("--") && !a.starts_with("-psn_")).map(PathBuf::from).collect();
+    if !args.iter().any(|a| a == "--update") && remote::hand_over(&files) {
+        return Ok(());
+    }
     let el = EventLoop::<UserEvent>::with_user_event().build()?;
     #[cfg(target_os = "macos")]
     finder::listen(el.create_proxy());
@@ -264,7 +268,6 @@ fn main() -> anyhow::Result<()> {
     app.last_error = crashed;
     app.set_lang(None);
     app.session = app.load_session();
-    let files: Vec<PathBuf> = std::env::args().skip(1).filter(|a| !a.starts_with("--") && !a.starts_with("-psn_")).map(PathBuf::from).collect();
     if !files.is_empty() {
         app.open_files(files, true);
     }

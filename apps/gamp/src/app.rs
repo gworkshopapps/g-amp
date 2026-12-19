@@ -101,6 +101,8 @@ pub struct App {
     pub player: Player,
     pub playlist: Playlist,
     pub(crate) ids: HashMap<u64, usize>,
+    /// The engine's id of the last track loaded (not queued).
+    loaded: Option<u64>,
     pub main: main_window::View,
     pub eq: eq_window::View,
     pub pl: plw::View,
@@ -262,6 +264,7 @@ impl App {
             player,
             playlist: Playlist::default(),
             ids: HashMap::new(),
+            loaded: None,
             main,
             eq,
             pl,
@@ -781,6 +784,10 @@ impl App {
                 self.attach(k);
             }
         }
+        // Grown past the edge of the screen: back where they can be reached.
+        if self.window_lost() {
+            self.gather();
+        }
         self.mark_all();
     }
 
@@ -851,6 +858,7 @@ impl App {
                 };
                 let id = self.player.load_at(input, play, start);
                 self.ids.insert(id, self.playlist.current);
+                self.loaded = Some(id);
                 match self.resume.clone() {
                     // The engine opens the track before it takes the seek, so it starts there.
                     Some((i, path, url, at)) if i == self.playlist.current && path == entry.path && url == entry.url => {
@@ -880,29 +888,45 @@ impl App {
     }
 
     pub(crate) fn queue_after(&mut self, index: usize) {
+        self.queue_first(index, self.playlist.after(index));
+    }
+
+    /// Lines up row `next` to play after row `index`, or the first one after
+    /// it that can be opened. False when nothing is lined up.
+    fn queue_first(&mut self, index: usize, mut next: Option<usize>) -> bool {
         if self.stop_after {
-            return;
+            return false;
         }
-        let Some(next) = self.playlist.after(index) else { return };
-        let Some(entry) = self.playlist.entries.get(next).cloned() else { return };
-        if entry.live {
-            return;
+        for _ in 0..self.playlist.entries.len() {
+            let Some(row) = next else { return false };
+            let Some(entry) = self.playlist.entries.get(row).cloned() else { return false };
+            if entry.live {
+                return false;
+            }
+            // The next part of the same file: it's already what plays on.
+            if self.playlist.entries.get(index).is_some_and(|e| e.runs_into(&entry)) {
+                return false;
+            }
+            let key = format!("{row} {}", entry.key());
+            if let Some(id) = self.player.is_queued(&key) {
+                self.ids.insert(id, row);
+                return true;
+            }
+            match self.input_for(&entry) {
+                Ok(input) => {
+                    let spoken = entry.spoken || self.playlist.entries.get(index).is_some_and(|e| e.spoken);
+                    self.player.set_crossfade(if spoken { 0.0 } else { self.crossfade });
+                    self.player.set_next_speed(if entry.spoken { self.speed } else { 1.0 });
+                    let id = self.player.queue_as(key, input, entry.start);
+                    self.ids.insert(id, row);
+                    return true;
+                }
+                // Missing (deleted, or its drive isn't connected): skipped.
+                Err(e) => log::warn!("skipping row {}: {e}", row + 1),
+            }
+            next = self.playlist.after(row);
         }
-        // The next part of the same file: it's already what plays on.
-        if self.playlist.entries.get(index).is_some_and(|e| e.runs_into(&entry)) {
-            return;
-        }
-        let key = format!("{next} {}", entry.key());
-        if self.player.is_queued(&key) {
-            return;
-        }
-        if let Ok(input) = self.input_for(&entry) {
-            let spoken = entry.spoken || self.playlist.entries.get(index).is_some_and(|e| e.spoken);
-            self.player.set_crossfade(if spoken { 0.0 } else { self.crossfade });
-            self.player.set_next_speed(if entry.spoken { self.speed } else { 1.0 });
-            let id = self.player.queue_as(key, input, entry.start);
-            self.ids.insert(id, next);
-        }
+        false
     }
 
     pub(crate) fn update_title(&mut self) {
@@ -1189,7 +1213,7 @@ impl App {
             return self.player.play();
         }
         if i < self.playlist.entries.len() {
-            self.playlist.current = i;
+            self.playlist.pick(i);
             self.load_current(true);
         }
     }
@@ -1322,12 +1346,20 @@ impl App {
                 }
                 AudioEvent::Error { id, message } => {
                     log::warn!("playback: {message}");
-                    if self.ids.get(&id) == Some(&self.playlist.current) {
-                        let kind = self.playlist.current().map(|e| match &e.url {
+                    // The playing track, or the one lined up behind it.
+                    let next = self.player.queued_track() == Some(id);
+                    if let Some(i) = self.ids.get(&id).copied().filter(|i| next || *i == self.playlist.current) {
+                        let kind = self.playlist.entries.get(i).map(|e| match &e.url {
                             Some(u) if e.path.as_os_str().is_empty() => crate::stream::ext_of(u).unwrap_or_default(),
                             _ => e.path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default(),
                         });
                         self.problem("CAN'T PLAY: {}", Some(crate::stats::why(&message, kind.as_deref())));
+                        if next && i != self.playlist.current {
+                            // The one after it follows instead.
+                            self.queue_after(i);
+                            self.say_f("CAN'T PLAY: {}", &[&message]);
+                            continue;
+                        }
                         self.seek_wait = None;
                         // Said even when the next track takes over, so a skip isn't a mystery.
                         // The track Gamp reopened on stays (Play tries it again, at its place).
@@ -2119,14 +2151,21 @@ impl App {
     }
 
     fn keep_only(&mut self, keep: BTreeSet<usize>) {
-        let current = self.playlist.current().map(Entry::key);
+        let was = self.playlist.current;
         let entries = std::mem::take(&mut self.playlist.entries);
         self.playlist.entries = entries.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, e)| e).collect();
-        self.playlist.current = current.and_then(|p| self.playlist.entries.iter().position(|e| e.key() == p)).unwrap_or(0);
+        // The playing row, or if it was removed, the one that came after it
+        // (the removed track plays to its end, then that one).
+        let row = keep.range(..was).count();
+        let left = row < self.playlist.entries.len();
+        self.playlist.current = if left { row } else { 0 };
         self.playlist.reshuffle();
         self.pl.selected.clear();
-        self.ids.clear();
-        self.sync_playlist();
+        if keep.contains(&was) {
+            self.reordered();
+        } else {
+            self.relink(false, (left || self.playlist.repeat).then_some(self.playlist.current));
+        }
     }
 
     fn remove_selected(&mut self) {
@@ -2178,9 +2217,22 @@ impl App {
     /// After the list changes order: the engine's queued next track may
     /// no longer be next, so line up the right one.
     fn reordered(&mut self) {
+        let at = self.playlist.current;
+        self.relink(true, self.playlist.after(at));
+    }
+
+    /// The engine's tracks matched to the changed list: the playing one to
+    /// the current row (unless it was removed), then `next` lined up.
+    fn relink(&mut self, playing: bool, next: Option<usize>) {
+        let active = self.main.state != PlayState::Stopped || self.player.queued_track().is_some();
+        // Ids only grow: the newest of the loaded track and the one heard.
+        let id = self.player.status().track.max(self.loaded);
         self.ids.clear();
-        if self.main.state != PlayState::Stopped {
-            self.queue_after(self.playlist.current);
+        if let Some(id) = id.filter(|_| playing) {
+            self.ids.insert(id, self.playlist.current);
+        }
+        if active && !self.queue_first(self.playlist.current, next) {
+            self.player.unqueue();
         }
         self.sync_playlist();
     }
@@ -4044,5 +4096,89 @@ mod tests {
         app.main.message = None;
         app.tick();
         assert_eq!(app.main.scroll, 40, "the title picks up where it was");
+    }
+
+    /// Plays to the end; the titles in the order they were heard.
+    fn play_out(app: &mut App) -> Vec<String> {
+        let (start, mut heard) = (Instant::now(), Vec::<String>::new());
+        while start.elapsed() < Duration::from_secs(120) {
+            std::thread::sleep(Duration::from_millis(20));
+            app.tick();
+            if app.main.state == PlayState::Playing {
+                let t = app.playlist.current().map(|e| e.title.clone()).unwrap_or_default();
+                if heard.last() != Some(&t) {
+                    heard.push(t);
+                }
+            } else if !heard.is_empty() && app.main.state == PlayState::Stopped {
+                return heard;
+            }
+        }
+        let st = app.player.status();
+        panic!("still playing: {heard:?} {:?} {:?} at {}", st.state, st.track, st.position);
+    }
+
+    /// Four songs, the first one playing; `change` the list, then hear it out.
+    fn changed(name: &str, change: impl FnOnce(&mut App)) -> Vec<String> {
+        let dir = songs(name, 4, 1);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], true);
+        // Heard, with the next one lined up behind it.
+        let start = Instant::now();
+        while app.main.state != PlayState::Playing || app.main.duration.is_none() {
+            assert!(start.elapsed() < Duration::from_secs(30), "never started");
+            std::thread::sleep(Duration::from_millis(10));
+            app.tick();
+        }
+        assert_eq!(app.playlist.current, 0);
+        change(&mut app);
+        let heard = play_out(&mut app);
+        let _ = std::fs::remove_dir_all(&dir);
+        heard
+    }
+
+    #[test]
+    fn removing_the_next_song_goes_on_with_the_one_after() {
+        assert_eq!(changed("rm-next", |a| a.keep_only(BTreeSet::from([0, 2, 3]))), ["01 Song 0", "03 Song 2", "04 Song 3"]);
+    }
+
+    #[test]
+    fn removing_a_later_song_keeps_the_rest_playing() {
+        assert_eq!(changed("rm-later", |a| a.keep_only(BTreeSet::from([0, 1, 2]))), ["01 Song 0", "02 Song 1", "03 Song 2"]);
+    }
+
+    #[test]
+    fn removing_the_playing_song_goes_on_with_what_followed_it() {
+        assert_eq!(changed("rm-playing", |a| a.keep_only(BTreeSet::from([2, 3]))), ["03 Song 2", "04 Song 3"]);
+    }
+
+    #[test]
+    fn reordering_later_songs_plays_them_in_the_new_order() {
+        let swap = |a: &mut App| {
+            a.playlist.entries.swap(2, 3);
+            a.reordered();
+        };
+        assert_eq!(changed("swap", swap), ["01 Song 0", "02 Song 1", "04 Song 3", "03 Song 2"]);
+    }
+
+    #[test]
+    fn missing_and_broken_files_are_skipped_and_stay_in_the_list() {
+        let dir = songs("skip", 4, 1);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], false);
+        std::fs::remove_file(dir.join("02 Song 1.wav")).unwrap();
+        std::fs::write(dir.join("03 Song 2.wav"), b"not audio at all").unwrap();
+        app.play_index(0);
+        assert_eq!(play_out(&mut app), ["01 Song 0", "04 Song 3"]);
+        assert_eq!(app.playlist.entries.len(), 4);
+        // Saved and opened again: the missing one (a drive not connected) is kept.
+        app.data_dir = dir.join("data");
+        std::fs::create_dir_all(&app.data_dir).unwrap();
+        app.save_session();
+        let mut again = App::new(OutputKind::Null, None).unwrap();
+        again.data_dir = app.data_dir.clone();
+        again.load_session();
+        assert_eq!(again.playlist.entries.len(), 4);
+        assert_eq!(again.playlist.current, 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
