@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*", "apps/gamp", "tools/*"]
 
 [workspace.package]
-version = "0.3.38"
+version = "0.3.39"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"

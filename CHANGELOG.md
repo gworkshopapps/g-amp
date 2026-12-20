@@ -2,11 +2,11 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.39 (2026-12-19)
 
 Sharp at every size, and a lot of playback fixes.
 
-- **Sharp at every size:** at 110% to 300%, and on high-resolution screens, text in the playlist, library and menus is drawn at the size it shows instead of being stretched (thanks to JasiuHimself).
+- **Sharp at every size:** at 110% to 300%, and on high-resolution screens, text in the playlist, library and menus is drawn at the size it shows instead of being stretched (thanks to SamonHimself).
 - **One Gamp at a time:** opening a song while Gamp is open plays it there, instead of starting a second Gamp that could replace your saved playlist (Windows and Linux).
 - Removing or moving songs while one plays no longer stops the music after it or shows the wrong title.
 - A missing or damaged file is skipped instead of ending the playlist, and songs on a drive that isn't connected stay in the playlist.
@@ -26,7 +26,7 @@ Control Gamp from a terminal or an AI assistant, and an update you can't miss.
 - **Command line:** with Gamp open, `gamp status`, `play`, `pause`, `next`, `volume 40`, `seek 1:30`, `open` a file, folder or radio address, `queue`, `skins`, `skin NAME` and more; `--json` for scripts, `gamp --help` for the list.
 - **AI assistants (MCP):** `gamp mcp` lets an AI assistant play, pause, change tracks, volume and skins and read what's playing. Off until you turn on Options › Let AI assistants control Gamp.
 - **Updates are easy to see:** when a newer Gamp is out, an orange "Update Gamp" button sits in the main window's title bar until you update (one click installs it), alongside the question Gamp already asks when it starts.
-- Linux: windows follow the pointer when dragged, and resizing no longer flickers black (thanks to JasiuHimself).
+- Linux: windows follow the pointer when dragged, and resizing no longer flickers black (thanks to SamonHimself).
 - FLAC and MP3 files with an unusual ID3 tag in front now play instead of failing.
 - Crash and playback-problem reports say more about the cause (Linux crashes name the library; Windows errors give their real reason).
 
