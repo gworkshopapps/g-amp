@@ -5,7 +5,7 @@
 The classic Winamp 2 player, rebuilt from scratch as a native app for
 macOS and Windows (Linux builds too). It plays everything you have: music
 folders and network drives, your NAS and media servers, Dropbox, Google Drive and OneDrive, internet
-radio, podcasts, the Internet Archive, SoundCloud and Spotify. The
+radio, podcasts, the Internet Archive, Audius, SoundCloud and Spotify. The
 equalizer, skins and the G-Drop visualizer work on every source.
 
 <p align="center"><img src="assets/screenshot.png" width="825" alt="Gamp's player, equalizer and playlist, with the Media Library showing a SoundCloud search sorted by plays"></p>
@@ -20,7 +20,15 @@ Crossfade and ReplayGain are under Options.
 
 Every window is its own small borderless window drawn pixel for pixel from
 the skin, like the original: player, equalizer, playlist, Media Library and
-G-Drop. Classic `.wsz` skins load as they are. Idle, it uses next to no CPU.
+G-Drop. They draw sharp at any size from 100% to 300%. Classic `.wsz` skins
+load as they are. Idle, it uses next to no CPU.
+
+Favorites keeps tracks, albums, stations, playlists and skins from every
+source in one place. Gamp speaks 13 languages and follows your system's.
+
+**It plays** MP3, M4A/M4B, AAC, Apple Lossless, FLAC, WAV, AIFF, Ogg Vorbis,
+Opus, WebM, MKA, CAF and WavPack. **It opens** M3U, M3U8, PLS, WPL, ASX, XSPF and B4S
+playlists, CUE sheets, `.wsz` skins, and `.eqf` and `.q1` equalizer presets.
 
 ## Sources
 
@@ -37,6 +45,7 @@ G-Drop. Classic `.wsz` skins load as they are. Idle, it uses next to no CPU.
 | **Internet radio** | Nothing. About 50,000 stations from the [radio-browser.info](https://www.radio-browser.info) directory. Paste any stream, `.pls` or `.m3u` address to play it. |
 | **Podcasts** | Nothing. Search Apple's directory or paste any RSS feed, then subscribe. |
 | **Internet Archive** | Nothing. The Live Music Archive, 78 RPM records, netlabels, old-time radio, and search. |
+| **Audius** | Nothing. Free, full-length music from independent artists: trending and search. |
 | **Spotify** | A Premium account. Click Connect and sign in: Liked Songs, playlists and search show up. |
 | **SoundCloud** | Nothing. Search, or paste any track, playlist or artist link. For your likes and playlists, add your profile's address (they need to be public). Tracks show when they were posted, plays and likes; click a header to sort, and right-click a track for **Latest from** its artist. |
 
@@ -50,8 +59,10 @@ Drive and OneDrive without their desktop apps.
 
 ## Download
 
-Builds for macOS (Apple silicon and Intel), Windows and Linux are on the
-[Releases](https://github.com/gworkshopapps/g-amp/releases) page. The Mac app is
+Every version is on the [Releases](https://github.com/gworkshopapps/g-amp/releases)
+page: one `.dmg` for every Mac (Apple silicon and Intel, macOS 11 or later), an
+installer for Windows 10 and 11, and for Linux a `.deb` (Intel/AMD and ARM) and an
+AppImage. `SHA256SUMS.txt` lists each file's checksum. The Mac app is
 signed and notarized by Apple: open the `.dmg`, drag **Gamp** into
 **Applications**, and it opens with a double-click. On Windows, if SmartScreen
 appears, choose More info › Run anyway. Gamp checks for new versions when it opens and every few hours,
@@ -61,13 +72,38 @@ Right-click › Check for updates… asks now; `gamp --update` updates from a te
 Mac copies older than 0.3.16 aren't signed: if macOS won't open one, download
 Gamp again, or click **Open Anyway** in System Settings › Privacy & Security.
 
+## Keys
+
+| Key | |
+|---|---|
+| Z X C V B | Previous, play, pause, stop, next |
+| Space | Play / pause |
+| Left, Right | 5 seconds back or forward (with Shift, 30) |
+| Up, Down | Volume |
+| S, R | Shuffle, repeat |
+| Shift+V, Ctrl+V | Fade out and stop, stop after this track |
+| L, Shift+L, J | Play a file, play a folder, jump to a track |
+| Alt+E, Alt+G, Alt+L, Alt+K | Playlist, equalizer, Media Library, G-Drop |
+| Alt+W, Alt+S, Alt+3 | Gather windows, Skin Museum, file info |
+| Ctrl+A, Ctrl+D, Ctrl+T | Always on top, double size, time left |
+| Ctrl+=, Ctrl+-, Ctrl+0 | Bigger, smaller, normal size |
+
+On a Mac, Ctrl is ⌘ and Alt is ⌥. Options › Keyboard shortcuts… changes any of
+them. In the playlist, Up and Down move the selection, Enter plays it, Delete
+removes it and Ctrl+A selects all. In G-Drop, Space or Right is the next preset, Left the
+one before, H a random one, R turns cycling on and off, and F or Enter is full screen.
+
+Right-click › Help… opens the full manual in your language.
+
 ## Command line and AI assistants
 
 With Gamp open, `gamp` drives it from a terminal: `gamp status`, `play [N]`,
 `pause`, `stop`, `next`, `prev`, `volume [0-100]`, `seek 1:30`,
 `open FILE|FOLDER|URL...`, `add ...`, `queue`, `skins`, `skin NAME`.
 `--json` prints data as JSON; `gamp --help` lists them all. On a Mac the
-program is `/Applications/Gamp.app/Contents/MacOS/gamp`.
+program is `/Applications/Gamp.app/Contents/MacOS/gamp`; on Windows,
+`%LOCALAPPDATA%\Programs\Gamp\gamp.exe` unless you installed it elsewhere.
+`gamp open` with files or folders starts Gamp if it's closed.
 
 `gamp mcp` offers the same jobs to an AI assistant as a local MCP server
 (stdio). It does nothing until you turn on Options › Let AI assistants
@@ -87,9 +123,18 @@ seekable audio stream:
 - SoundCloud's HLS (MP3 or AAC) is stitched into one seekable file;
 - Spotify is decoded by librespot into a seekable stream.
 
-The server only listens on 127.0.0.1, refuses requests from other web
-origins, and only fetches track addresses it signed itself. Passwords and
+The server only listens on 127.0.0.1, refuses requests from other
+websites, and only fetches track addresses it signed itself. Passwords and
 tokens stay in the app's data folder, readable by your user alone.
+
+## Privacy
+
+No account and no ads. Gamp sends an anonymous count when it starts (version,
+system, processor type and language) and a short report when something goes wrong: never your music, file
+names, titles, accounts or addresses. It says so on the first start; Options ›
+Help improve Gamp turns it off, and Options › Delete my data… erases
+everything Gamp keeps on your computer. What you listen to goes to
+ListenBrainz only if you connect it.
 
 ## Build
 
