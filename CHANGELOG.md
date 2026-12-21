@@ -2,6 +2,12 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- Linux: on a Wayland desktop, moving over a menu with sub-menus no longer crashes Gamp.
+- MP3 files with a faulty ID3 tag play instead of being called damaged, and seeking works in MP3s with stray data between the music.
+- When a song can't play, Gamp says why in plain words: the disk or network drive can't be read, the file is empty, or there is no audio in it that Gamp can read.
+
 ## 0.3.40 (2026-12-21)
 
 - When the sound device goes away (a headset unplugged, another device chosen), the music carries on from the same place on the device the computer uses next, or when one is plugged in again. Before, on Windows and Linux, Gamp could stay silent until it was restarted.
