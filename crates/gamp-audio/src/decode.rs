@@ -147,10 +147,10 @@ impl MediaSource for Opening {
 }
 
 /// A file read from past an ID3v2 tag symphonia refuses outright (a
-/// version it doesn't know, or 2.2's compression): it fails the whole file
-/// over the tag, and the audio behind it is fine. Positions count from the
-/// end of the tag. Only the tag's header matters: symphonia passes over
-/// frames it can't read.
+/// version it doesn't know, 2.2's compression, or an extended header that
+/// isn't one): it fails the whole file over the tag, and the audio behind it
+/// is fine. Positions count from the end of the tag. Only the tag's headers
+/// matter: symphonia passes over frames it can't read.
 struct PastTag {
     inner: Box<dyn MediaSource>,
     base: u64,
@@ -158,7 +158,7 @@ struct PastTag {
 
 impl PastTag {
     fn wrap(mut inner: Box<dyn MediaSource>) -> Box<dyn MediaSource> {
-        let mut h = [0u8; 10];
+        let mut h = [0u8; 16];
         let base = match std::io::Read::read_exact(&mut inner, &mut h) {
             Ok(()) => refused_id3(&h),
             Err(_) => None,
@@ -174,14 +174,21 @@ impl PastTag {
     }
 }
 
-/// The length of an ID3v2 tag symphonia won't read, from its header.
-fn refused_id3(h: &[u8; 10]) -> Option<u64> {
-    let (version, flags) = (h[3], h[5]);
-    let refused = &h[..3] == b"ID3" && (!(2..=4).contains(&version) || (version == 2 && flags & 0x40 != 0));
-    if !refused || version == 0xff || h[6..].iter().any(|b| b & 0x80 != 0) {
+/// The length of an ID3v2 tag symphonia won't read, from its header
+/// and the start of its extended header (some taggers set that flag and write none).
+fn refused_id3(h: &[u8; 16]) -> Option<u64> {
+    let (version, marked) = (h[3], h[5] & 0x40 != 0);
+    let refused = match version {
+        2 => marked,
+        3 => marked && !matches!(h[10..14], [0, 0, 0, 6 | 10]),
+        // The "update" flag, as the standard writes it, is refused too.
+        4 => marked && (h[14] != 1 || h[15] & 0x40 != 0),
+        _ => true,
+    };
+    if &h[..3] != b"ID3" || !refused || version == 0xff || h[6..10].iter().any(|b| b & 0x80 != 0) {
         return None;
     }
-    let size = h[6..].iter().fold(0u64, |n, b| n << 7 | u64::from(*b));
+    let size = h[6..10].iter().fold(0u64, |n, b| n << 7 | u64::from(*b));
     Some(10 + size)
 }
 
@@ -398,8 +405,21 @@ impl Source {
                     }
                     m.format = Some(probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())?);
                 }
-                let at = SeekTo::Time { time: time(secs), track_id: Some(m.track) };
-                let to = m.reader().seek(SeekMode::Accurate, at)?;
+                let track = m.track;
+                let at = || SeekTo::Time { time: time(secs), track_id: Some(track) };
+                let mut to = m.reader().seek(SeekMode::Accurate, at());
+                // The MP3 reader stops at junk that looks like a frame header (a tag or
+                // a picture between frames), which playing passes over. It has read past
+                // it, so asking again goes on from there.
+                // ponytail: 10,000 such places in one seek, then it's an error as before.
+                let mpeg = matches!(m.reader().format_info().short_name, "mp1" | "mp2" | "mp3");
+                for _ in 0..10_000 {
+                    if !mpeg || !matches!(to, Err(SymError::DecodeError(_) | SymError::Unsupported(_))) {
+                        break;
+                    }
+                    to = m.reader().seek(SeekMode::Accurate, at());
+                }
+                let to = to?;
                 m.decoder.reset();
                 m.skip = short(&to);
                 Ok(())
@@ -491,12 +511,67 @@ mod tests {
 
     #[test]
     fn refused_id3_tags_are_skipped() {
-        let h = |v: u8, f: u8| [b'I', b'D', b'3', v, 0, f, 0, 0, 1, 2];
+        let h = |v: u8, f: u8| [b'I', b'D', b'3', v, 0, f, 0, 0, 1, 2, 0, 0, 0, 6, 1, 0];
         assert_eq!(refused_id3(&h(5, 0)), Some(10 + 130));
         assert_eq!(refused_id3(&h(2, 0x40)), Some(140));
         assert_eq!(refused_id3(&h(2, 0)), None);
         assert_eq!(refused_id3(&h(3, 0x40)), None);
-        assert_eq!(refused_id3(b"fLaC\0\0\0\x22\0\0"), None);
+        assert_eq!(refused_id3(b"fLaC\0\0\0\x22\0\0\0\0\0\0\0\0"), None);
+    }
+
+    /// `n` silent MPEG 1 Layer 3 frames (128 kbps, 44.1 kHz).
+    fn mp3(n: usize) -> Vec<u8> {
+        let mut frame = vec![0u8; 417];
+        frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
+        frame.repeat(n)
+    }
+
+    fn open(bytes: Vec<u8>) -> anyhow::Result<Source> {
+        let source = Box::new(std::io::Cursor::new(bytes));
+        Source::open(Input::Media { source, ext: Some("mp3".into()), duration: None, fragmented: false, start: 0.0, reopen: None })
+    }
+
+    /// An ID3v2 tag with the extended header flag set and `body` after its header.
+    fn extended(version: u8, body: &[u8]) -> Vec<u8> {
+        let mut t = vec![b'I', b'D', b'3', version, 0, 0x40, 0, 0, 0, 100];
+        t.extend_from_slice(body);
+        t.resize(110, 0);
+        t
+    }
+
+    #[test]
+    fn a_bad_extended_header_does_not_refuse_the_mp3() {
+        let tags = [
+            // The flag set with no such header: the first frame is where it should be.
+            extended(3, b"TIT2\0\0\0\x05\0\0\0Song"),
+            extended(4, b"TIT2\0\0\0\x05\0\0\0Song"),
+            // 2.4's "update" flag as the standard writes it (no data).
+            extended(4, &[0, 0, 0, 7, 1, 0x40, 0]),
+            // Good ones.
+            extended(3, &[0, 0, 0, 6, 0, 0, 0, 0, 0, 0]),
+            extended(4, &[0, 0, 0, 6, 1, 0]),
+        ];
+        for (i, mut file) in tags.into_iter().enumerate() {
+            file.extend(mp3(50));
+            let mut s = open(file).unwrap_or_else(|e| panic!("tag {i}: {e}"));
+            assert!(matches!(s.next(&mut Vec::new()), Ok(Some(()))), "tag {i}");
+        }
+    }
+
+    #[test]
+    fn seeks_past_junk_inside_an_mp3() {
+        // Between the frames: words that look like a frame header but aren't one.
+        let mut file = mp3(100);
+        for _ in 0..20 {
+            file.extend_from_slice(&[0xff, 0xfd, 0x10, 0x00, 0, 0, 0, 0]);
+        }
+        file.extend(mp3(100));
+        let mut s = open(file).unwrap();
+        let end = s.info().duration.unwrap();
+        s.seek(end * 0.75).unwrap();
+        assert!(matches!(s.next(&mut Vec::new()), Ok(Some(()))));
+        s.seek(0.5).unwrap();
+        assert!(matches!(s.next(&mut Vec::new()), Ok(Some(()))));
     }
 
     #[test]
