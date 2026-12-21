@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.41 (2026-12-21)
 
 - Linux: on a Wayland desktop, moving over a menu with sub-menus no longer crashes Gamp.
 - MP3 files with a faulty ID3 tag play instead of being called damaged, and seeking works in MP3s with stray data between the music.
