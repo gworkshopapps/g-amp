@@ -164,6 +164,10 @@ fn reason(error: &str) -> &'static str {
         "network"
     } else if has(&["output device"]) {
         "no sound output"
+    } else if has(&["file is empty"]) {
+        "empty file"
+    } else if has(&["no audio gamp can read"]) {
+        "no audio found"
     } else {
         "other"
     }
@@ -181,6 +185,9 @@ mod tests {
         assert_eq!(why("malformed stream: invalid frame", Some("flac")), "damaged file: flac");
         assert_eq!(why("error sending request: operation timed out", None), "network");
         assert_eq!(why("Wish You Were Here", Some("Wish You Were Here")), "other");
+        // An empty file, or one that isn't music (gamp-audio's words).
+        assert_eq!(why("this file is empty", Some("mp3")), "empty file: mp3");
+        assert_eq!(why("no audio Gamp can read in this file", Some("mp3")), "no audio found: mp3");
         // Windows wordings.
         assert_eq!(why("The system cannot find the path specified. (os error 3)", Some("mp3")), "not found: mp3");
         assert_eq!(why("The process cannot access the file because it is being used by another process. (os error 32)", Some("mp3")), "file in use: mp3");

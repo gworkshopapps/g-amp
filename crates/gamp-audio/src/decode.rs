@@ -237,7 +237,7 @@ impl Source {
                 if let Some(e) = ext.as_deref() {
                     hint.with_extension(e);
                 }
-                let mut format = probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())?;
+                let mut format = probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).map_err(|e| no_format(e, bytes))?;
                 opening.store(false, std::sync::atomic::Ordering::Relaxed);
                 // Every revision: tags ahead of the container (ID3v2) and the container's own.
                 let mut tags: Vec<Tag> = Vec::new();
@@ -428,6 +428,16 @@ impl Source {
     }
 }
 
+/// Symphonia's "core (probe): no suitable format reader found", in words that
+/// say what is wrong: an empty file, or one that isn't music whatever its name says.
+fn no_format(e: SymError, bytes: Option<u64>) -> anyhow::Error {
+    match e {
+        SymError::Unsupported(_) if bytes == Some(0) => anyhow::anyhow!("this file is empty"),
+        SymError::Unsupported(why) if why.starts_with("core (probe)") => anyhow::anyhow!("no audio Gamp can read in this file"),
+        e => e.into(),
+    }
+}
+
 fn time(secs: f64) -> Time {
     Time::try_from_secs_f64(secs.max(0.0)).unwrap_or_default()
 }
@@ -572,6 +582,18 @@ mod tests {
         assert!(matches!(s.next(&mut Vec::new()), Ok(Some(()))));
         s.seek(0.5).unwrap();
         assert!(matches!(s.next(&mut Vec::new()), Ok(Some(()))));
+    }
+
+    #[test]
+    fn a_file_without_audio_says_so() {
+        let error = |bytes: Vec<u8>| {
+            let source = Box::new(std::io::Cursor::new(bytes));
+            let input = Input::Media { source, ext: Some("mp3".into()), duration: None, fragmented: false, start: 0.0, reopen: None };
+            Source::open(input).err().expect("nothing to play").to_string()
+        };
+        assert_eq!(error(Vec::new()), "this file is empty");
+        assert_eq!(error(b"<html>Not here</html>".repeat(100)), "no audio Gamp can read in this file");
+        assert_eq!(error(vec![0; 4096]), "no audio Gamp can read in this file");
     }
 
     #[test]
