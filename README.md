@@ -69,6 +69,10 @@ appears, choose More info › Run anyway. Gamp checks for new versions when it o
 asks whether to update (with what's new), then updates itself and opens again.
 Right-click › Check for updates… asks now; `gamp --update` updates from a terminal.
 
+On a Linux desktop with Wayland, Gamp runs through XWayland where there is
+one, because a Wayland program can't place or hide its own windows.
+`GAMP_WAYLAND=1 gamp` runs it on Wayland itself.
+
 Mac copies older than 0.3.16 aren't signed: if macOS won't open one, download
 Gamp again, or click **Open Anyway** in System Settings › Privacy & Security.
 
