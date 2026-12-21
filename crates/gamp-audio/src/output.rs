@@ -1,8 +1,8 @@
 //! The sound card side: a callback that takes samples from the ring
 //! buffer, applies volume and balance, and feeds the analysis tap. It never
-//! allocates or locks; settings arrive through atomics.
+//! allocates or waits for a lock; settings arrive through atomics.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -176,10 +176,84 @@ impl Tap {
 /// How long the output stays open after playback stops or pauses.
 const REST_AFTER: Duration = Duration::from_secs(5);
 
+/// How often a lost output is looked for again.
+const RETRY_AFTER: Duration = Duration::from_secs(1);
+
+/// An open sound device.
+struct Opened {
+    /// None: closed because its device is gone (Linux).
+    stream: Option<cpal::Stream>,
+    rate: u32,
+    /// Set when the device went away (or stopped being the default one, where
+    /// the system doesn't move the sound over by itself).
+    lost: Arc<AtomicBool>,
+}
+
+/// Whether a stream is finished after this error, and needs opening again.
+fn is_lost(kind: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind::*;
+    if cfg!(target_os = "linux") {
+        // ALSA streams carry on after anything else.
+        return kind == DeviceNotAvailable;
+    }
+    !matches!(kind, Xrun | RealtimeDenied | DeviceChanged)
+}
+
+/// Opens the default output and starts it. `rate`: the rate the decoder already
+/// works at, kept when opening again (the system converts for the new device);
+/// None takes the device's own.
+fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
+    let device = cpal::default_host().default_output_device().ok_or_else(|| anyhow::anyhow!("no sound output device"))?;
+    let config = device.default_output_config()?;
+    let channels = config.channels() as usize;
+    let mut stream_config: cpal::StreamConfig = config.config();
+    // About 20 ms per callback: responsive, gentle on the CPU.
+    stream_config.buffer_size = cpal::BufferSize::Default;
+    match rate {
+        Some(rate) => stream_config.sample_rate = rate,
+        None => {
+            let mut tap = tap.lock().unwrap();
+            tap.limiter = Limiter::new(config.sample_rate());
+            tap.eq.set_rate(config.sample_rate());
+        }
+    }
+    let lost = Arc::new(AtomicBool::new(false));
+    macro_rules! build {
+        ($t:ty) => {{
+            let (tap, lost) = (tap.clone(), lost.clone());
+            device.build_output_stream(
+                stream_config,
+                // Only ever held up while one stream takes over from another.
+                move |data: &mut [$t], _| match tap.try_lock() {
+                    Ok(mut tap) => tap.fill(data, channels),
+                    Err(_) => data.fill(<$t as FromSample<f32>>::from_sample_(0.0f32)),
+                },
+                move |e| {
+                    log::warn!("audio output: {e}");
+                    if is_lost(e.kind()) {
+                        lost.store(true, Ordering::Release);
+                    }
+                },
+                None,
+            )?
+        }};
+    }
+    let stream = match config.sample_format() {
+        cpal::SampleFormat::F32 => build!(f32),
+        cpal::SampleFormat::I16 => build!(i16),
+        cpal::SampleFormat::U16 => build!(u16),
+        cpal::SampleFormat::I32 => build!(i32),
+        cpal::SampleFormat::F64 => build!(f64),
+        other => anyhow::bail!("unsupported output format {other:?}"),
+    };
+    stream.play()?;
+    Ok(Opened { stream: Some(stream), rate: stream_config.sample_rate, lost })
+}
+
 /// Starts the output; returns its sample rate. The stream lives on its
 /// own thread for the life of the program.
 pub fn start(kind: OutputKind, shared: Arc<Shared>, ring: rtrb::Consumer<f32>, analysis: rtrb::Producer<f32>) -> anyhow::Result<u32> {
-    let mut tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()) };
+    let tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()) };
     if kind != OutputKind::Device {
         let rate = 48000;
         shared.rate.store(rate, Ordering::Relaxed);
@@ -189,60 +263,11 @@ pub fn start(kind: OutputKind, shared: Arc<Shared>, ring: rtrb::Consumer<f32>, a
     let (tx, rx) = std::sync::mpsc::channel();
     let shared_out = shared.clone();
     std::thread::Builder::new().name("gamp-output".into()).spawn(move || {
-        let result = (|| -> anyhow::Result<(cpal::Stream, u32)> {
-            let host = cpal::default_host();
-            let device = host.default_output_device().ok_or_else(|| anyhow::anyhow!("no sound output device"))?;
-            let config = device.default_output_config()?;
-            let rate = config.sample_rate();
-            let channels = config.channels() as usize;
-            tap.limiter = Limiter::new(rate);
-            tap.eq.set_rate(rate);
-            let mut stream_config: cpal::StreamConfig = config.config();
-            // About 20 ms per callback: responsive, gentle on the CPU.
-            stream_config.buffer_size = cpal::BufferSize::Default;
-            macro_rules! build {
-                ($t:ty) => {{
-                    let mut tap = tap;
-                    device.build_output_stream(
-                        stream_config,
-                        move |data: &mut [$t], _| tap.fill(data, channels),
-                        |e| log::warn!("audio output: {e}"),
-                        None,
-                    )?
-                }};
-            }
-            let stream = match config.sample_format() {
-                cpal::SampleFormat::F32 => build!(f32),
-                cpal::SampleFormat::I16 => build!(i16),
-                cpal::SampleFormat::U16 => build!(u16),
-                cpal::SampleFormat::I32 => build!(i32),
-                cpal::SampleFormat::F64 => build!(f64),
-                other => anyhow::bail!("unsupported output format {other:?}"),
-            };
-            stream.play()?;
-            Ok((stream, rate))
-        })();
-        match result {
-            Ok((stream, rate)) => {
-                let _ = tx.send(Ok(rate));
-                // An open output keeps the computer awake (macOS and Windows
-                // both count it as playing), so it rests while nothing plays.
-                let (mut on, mut active) = (true, Instant::now());
-                loop {
-                    std::thread::park_timeout(Duration::from_millis(50));
-                    // A flush (stop, seek, new track) needs the output to take it.
-                    if !shared_out.paused.load(Ordering::Relaxed) || shared_out.flush.load(Ordering::Acquire) {
-                        active = Instant::now();
-                    }
-                    let want = active.elapsed() < REST_AFTER;
-                    if want != on {
-                        let r = if want { stream.play() } else { stream.pause() };
-                        if let Err(e) = r {
-                            log::warn!("audio output: {e}");
-                        }
-                        on = want;
-                    }
-                }
+        let tap = Arc::new(Mutex::new(tap));
+        match open(&tap, None) {
+            Ok(out) => {
+                let _ = tx.send(Ok(out.rate));
+                keep_open(out, &tap, &shared_out);
             }
             Err(e) => {
                 let _ = tx.send(Err(e));
@@ -252,6 +277,60 @@ pub fn start(kind: OutputKind, shared: Arc<Shared>, ring: rtrb::Consumer<f32>, a
     let rate = rx.recv()??;
     shared.rate.store(rate, Ordering::Relaxed);
     Ok(rate)
+}
+
+/// Rests the output while nothing plays (an open one keeps the computer
+/// awake: macOS and Windows both count it as playing) and opens it again
+/// when its device goes away.
+fn keep_open(mut out: Opened, tap: &Arc<Mutex<Tap>>, shared: &Shared) -> ! {
+    let (mut on, mut active) = (true, Instant::now());
+    let mut tried: Option<Instant> = None;
+    loop {
+        std::thread::park_timeout(Duration::from_millis(50));
+        // A flush (stop, seek, new track) needs the output to take it.
+        if !shared.paused.load(Ordering::Relaxed) || shared.flush.load(Ordering::Acquire) {
+            active = Instant::now();
+        }
+        let want = active.elapsed() < REST_AFTER;
+        if want && out.lost.load(Ordering::Acquire) && tried.is_none_or(|t| t.elapsed() >= RETRY_AFTER) {
+            if cfg!(target_os = "linux") {
+                // Nothing more comes out of it, and held open it can keep the
+                // card from coming back.
+                out.stream = None;
+            }
+            match open(tap, Some(out.rate)) {
+                Ok(new) => {
+                    log::info!("audio output: opened again");
+                    // The old one goes only now that the new one plays.
+                    out = new;
+                    on = true;
+                }
+                Err(e) => {
+                    if tried.is_none() {
+                        log::warn!("audio output: couldn't open it again yet: {e}");
+                    }
+                    // The old one stays; on a Mac it can carry on by itself
+                    // once there is a device again.
+                    if let Some(stream) = &out.stream {
+                        let _ = stream.play();
+                    }
+                }
+            }
+            tried = Some(Instant::now());
+        }
+        if want != on {
+            if let Some(stream) = &out.stream {
+                let r = if want { stream.play() } else { stream.pause() };
+                if let Err(e) = r {
+                    log::warn!("audio output: {e}");
+                    if want {
+                        out.lost.store(true, Ordering::Release);
+                    }
+                }
+            }
+            on = want;
+        }
+    }
 }
 
 fn null_output(mut tap: Tap, rate: u32, fast: bool) {
@@ -266,6 +345,45 @@ fn null_output(mut tap: Tap, rate: u32, fast: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hiccups and a move the system made itself leave the stream alone.
+    #[test]
+    fn only_a_dead_stream_is_opened_again() {
+        use cpal::ErrorKind::*;
+        assert!(is_lost(DeviceNotAvailable));
+        assert_eq!(is_lost(StreamInvalidated), !cfg!(target_os = "linux"));
+        assert!(![Xrun, RealtimeDenied, DeviceChanged].into_iter().any(is_lost));
+    }
+
+    /// On the real sound card, silently: the music goes on where it was after
+    /// the output is lost. `cargo test -p gamp-audio -- --ignored`
+    #[test]
+    #[ignore = "needs a sound device"]
+    fn a_lost_output_is_opened_again() {
+        let shared = Arc::new(Shared::new());
+        shared.set_volume(0.0);
+        shared.paused.store(false, Ordering::Relaxed);
+        let (mut tx, ring) = rtrb::RingBuffer::<f32>::new(192_000 * 2 * 5);
+        while tx.push(0.1).is_ok() {}
+        let (analysis, _rx) = rtrb::RingBuffer::<f32>::new(16);
+        let tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()) };
+        let tap = Arc::new(Mutex::new(tap));
+        let out = open(&tap, None).unwrap();
+        let (first, rate) = (Arc::downgrade(&out.lost), out.rate as f64);
+        let (tap, s) = (tap.clone(), shared.clone());
+        std::thread::spawn(move || keep_open(out, &tap, &s));
+        let heard = || {
+            let from = shared.frames_read.load(Ordering::Acquire);
+            std::thread::sleep(Duration::from_secs(1));
+            (shared.frames_read.load(Ordering::Acquire) - from) as f64 / rate
+        };
+        assert!(heard() > 0.5, "nothing played to begin with");
+        first.upgrade().unwrap().store(true, Ordering::Release);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(first.upgrade().is_none(), "the old stream is still there");
+        let after = heard();
+        assert!((0.8..1.2).contains(&after), "played {after} s in a second");
+    }
 
     /// A bass note far over full scale comes out under it, with no flat tops.
     #[test]

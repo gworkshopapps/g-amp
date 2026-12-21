@@ -2,6 +2,10 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- When the sound device goes away (a headset unplugged, another device chosen), the music carries on from the same place on the device the computer uses next, or when one is plugged in again. Before, on Windows and Linux, Gamp could stay silent until it was restarted.
+
 ## 0.3.39 (2026-12-19)
 
 Sharp at every size, and a lot of playback fixes.
