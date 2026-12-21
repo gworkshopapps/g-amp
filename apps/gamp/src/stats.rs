@@ -126,6 +126,18 @@ pub fn why(error: &str, kind: Option<&str>) -> String {
     }
 }
 
+/// What macOS and Linux say when a disk, stick or network share stops answering.
+const DRIVE: &str = "input/output error";
+
+/// The error as the person sees it: the system's words for a failing drive
+/// don't say it's the drive.
+pub fn shown(error: String) -> String {
+    if error.to_lowercase().contains(DRIVE) {
+        return "the disk or network drive can't be read".into();
+    }
+    error
+}
+
 fn os_error(error: &str) -> Option<u32> {
     let rest = &error[error.rfind("os error ")? + 9..];
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -142,6 +154,8 @@ fn reason(error: &str) -> &'static str {
         "no access"
     } else if has(&["used by another process", "os error 32)", "os error 33)"]) {
         "file in use"
+    } else if has(&[DRIVE]) {
+        "drive can't be read"
     } else if has(&["unsupported", "no audio in", "codec", "can't seek"]) {
         "unsupported format"
     } else if has(&["malformed", "decode", "invalid", "end of stream", "unexpected eof"]) {
@@ -157,7 +171,7 @@ fn reason(error: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{safe, why};
+    use super::{safe, shown, why};
 
     #[test]
     fn reasons_are_gamps_own_words() {
@@ -170,6 +184,10 @@ mod tests {
         // Windows wordings.
         assert_eq!(why("The system cannot find the path specified. (os error 3)", Some("mp3")), "not found: mp3");
         assert_eq!(why("The process cannot access the file because it is being used by another process. (os error 32)", Some("mp3")), "file in use: mp3");
+        // A disk or network share that stopped answering.
+        assert_eq!(why("Input/output error (os error 5)", Some("mp3")), "drive can't be read: mp3");
+        assert_eq!(shown("Input/output error (os error 5)".into()), "the disk or network drive can't be read");
+        assert_eq!(shown("malformed stream: x".into()), "malformed stream: x");
         // Still unknown: the OS error number goes, the words don't.
         assert_eq!(why("The cloud file provider is not running. (os error 362)", Some("mp3")), "other (os error 362): mp3");
         // A type that isn't a known word (a made-up extension, part of a name) isn't sent.

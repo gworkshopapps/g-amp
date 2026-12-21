@@ -1354,6 +1354,7 @@ impl App {
                             _ => e.path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default(),
                         });
                         self.problem("CAN'T PLAY: {}", Some(crate::stats::why(&message, kind.as_deref())));
+                        let message = crate::stats::shown(message);
                         if next && i != self.playlist.current {
                             // The one after it follows instead.
                             self.queue_after(i);
