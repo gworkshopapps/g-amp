@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.42 (2026-12-21)
 
 - Linux: on a Wayland desktop such as GNOME or KDE, Gamp opens only the windows you left open, docked together, instead of all of them in a pile. It runs through XWayland where there is one; `GAMP_WAYLAND=1` keeps it on Wayland itself.
 
