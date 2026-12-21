@@ -232,6 +232,36 @@ fn only_media_keys(file: &str) -> bool {
     file.contains("/souvlaki-") && file.ends_with("/mpris/zbus.rs")
 }
 
+#[cfg(not(target_os = "linux"))]
+fn event_loop() -> anyhow::Result<EventLoop<UserEvent>> {
+    Ok(EventLoop::with_user_event().build()?)
+}
+
+/// On a Wayland desktop Gamp goes through XWayland where there is one: a
+/// Wayland program can't place or hide its own windows, so they would all open
+/// at once, in a pile. `GAMP_WAYLAND=1` asks for Wayland itself (sharper on
+/// some high-resolution screens).
+#[cfg(target_os = "linux")]
+fn event_loop() -> anyhow::Result<EventLoop<UserEvent>> {
+    use std::os::unix::process::CommandExt;
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    let through_x = !set("GAMP_WAYLAND") && (set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")) && x11rb::connect(None).is_ok();
+    let mut builder = EventLoop::with_user_event();
+    if through_x {
+        builder.with_x11();
+    }
+    match builder.build() {
+        // An X library is missing. winit makes only one event loop in a
+        // program's life, so Gamp starts over, on Wayland.
+        Err(e) if through_x => {
+            log::warn!("no windows through XWayland ({e}); using Wayland");
+            Err(std::process::Command::new(std::env::current_exe()?).args(std::env::args_os().skip(1)).env("GAMP_WAYLAND", "1").exec().into())
+        }
+        el => Ok(el?),
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = remote::cli(&args) {
@@ -249,7 +279,7 @@ fn main() -> anyhow::Result<()> {
     if !args.iter().any(|a| a == "--update") && remote::hand_over(&files) {
         return Ok(());
     }
-    let el = EventLoop::<UserEvent>::with_user_event().build()?;
+    let el = event_loop()?;
     #[cfg(target_os = "macos")]
     finder::listen(el.create_proxy());
     let data = app::data_dir();
