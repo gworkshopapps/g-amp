@@ -168,6 +168,7 @@ impl ApplicationHandler<UserEvent> for Shell {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let app = &mut self.app;
         app.flush_drops();
+        win::release_closed();
         // Animate on a clock, not on every event (redraws are events too).
         let now = Instant::now();
         if now >= self.next_tick {

@@ -116,6 +116,31 @@ pub struct Win {
     shrink: Option<gamp_ui::frame::Resampler>,
 }
 
+// Closed windows wait here until the event loop's pass ends (Linux).
+// winit 0.30 on Wayland panics (wayland/event_loop/mod.rs:367) when a window
+// closed in one pass gets a scale change in that same pass: opening a window
+// (a sub-menu as the old one closes) reads the compositor's queue mid-pass.
+#[cfg(target_os = "linux")]
+thread_local! {
+    static CLOSED: std::cell::RefCell<Vec<(Rc<Window>, Option<Surface>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Win {
+    fn drop(&mut self) {
+        if let Some(w) = self.window.take() {
+            let s = self.surface.take();
+            CLOSED.with(|c| c.borrow_mut().push((w, s)));
+        }
+    }
+}
+
+/// Lets go of windows closed during this pass (call from about_to_wait).
+pub fn release_closed() {
+    #[cfg(target_os = "linux")]
+    drop(CLOSED.with(|c| std::mem::take(&mut *c.borrow_mut())));
+}
+
 impl Win {
     pub fn headless() -> Win {
         Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, shrink: None }
