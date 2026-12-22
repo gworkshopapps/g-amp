@@ -8,6 +8,7 @@ What changed in each Gamp release. Downloads are on the Releases page.
 - Mac: Gamp checks that an update is signed by its maker before it installs it.
 - Windows: updating works when your user folder has an apostrophe in its name.
 - Only an urgent update opens a box by itself. For any other, the "Update Gamp" button in the title bar is there until you update.
+- Picking a damaged song no longer plays the wrong song next.
 - Damaged songs, playlists and skins no longer crash Gamp or make it hang.
 - Security fixes.
 
