@@ -337,6 +337,7 @@ Open a folder	Een map openen
 UPDATE FAILED ({})	UPDATE MISLUKT ({})
 Winamp EQ presets	Winamp EQ-presets
 {} - OPENED THE DOWNLOAD PAGE	{} - DE DOWNLOADPAGINA IS GEOPEND
+UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER	UPDATE NIET GEÏNSTALLEERD: NIET ONDERTEKEND DOOR DE MAKER VAN GAMP
 Your profile: soundcloud.com/you	Je profiel: soundcloud.com/jij
 Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	Voeg een willekeurige map toe. Netwerkschijven werken zodra ze in Finder zijn gekoppeld (Ga › Verbind met server, of gebruik Verbinden hieronder); ze verschijnen onder /Volumes.
 Add any folder, a mapped drive, or a \\server\share path.	Voeg een willekeurige map, een gekoppelde schijf of een pad als \\server\share toe.

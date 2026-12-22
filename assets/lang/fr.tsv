@@ -337,6 +337,7 @@ Open a folder	Ouvrir un dossier
 UPDATE FAILED ({})	ÉCHEC DE LA MISE À JOUR ({})
 Winamp EQ presets	Préréglages d'égaliseur Winamp
 {} - OPENED THE DOWNLOAD PAGE	{} - PAGE DE TÉLÉCHARGEMENT OUVERTE
+UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER	MISE À JOUR NON INSTALLÉE : ELLE N'EST PAS SIGNÉE PAR L'AUTEUR DE GAMP
 Your profile: soundcloud.com/you	Votre profil : soundcloud.com/vous
 Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	Ajoutez n’importe quel dossier. Les lecteurs réseau fonctionnent une fois montés dans le Finder (Aller › Se connecter au serveur, ou Connecter ci-dessous) ; ils apparaissent sous /Volumes.
 Add any folder, a mapped drive, or a \\server\share path.	Ajoutez n’importe quel dossier, un lecteur réseau ou un chemin \\serveur\partage.

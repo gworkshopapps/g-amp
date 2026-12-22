@@ -337,6 +337,7 @@ Open a folder	Otwórz folder
 UPDATE FAILED ({})	AKTUALIZACJA NIE POWIODŁA SIĘ ({})
 Winamp EQ presets	Ustawienia korektora Winampa
 {} - OPENED THE DOWNLOAD PAGE	{} - OTWARTO STRONĘ POBIERANIA
+UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER	AKTUALIZACJA NIEZAINSTALOWANA: BRAK PODPISU TWÓRCY GAMP
 Your profile: soundcloud.com/you	Twój profil: soundcloud.com/ty
 Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	Dodaj dowolny folder. Dyski sieciowe działają po zamontowaniu w Finderze (Idź › Połącz z serwerem albo użyj Połącz poniżej); pojawiają się w /Volumes.
 Add any folder, a mapped drive, or a \\server\share path.	Dodaj dowolny folder, zmapowany dysk albo ścieżkę \\server\share.

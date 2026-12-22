@@ -337,6 +337,7 @@ Open a folder	Klasör aç
 UPDATE FAILED ({})	GÜNCELLEME BAŞARISIZ ({})
 Winamp EQ presets	Winamp EQ ön ayarları
 {} - OPENED THE DOWNLOAD PAGE	{} - İNDİRME SAYFASI AÇILDI
+UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER	GÜNCELLEME KURULMADI: GAMP'İN YAPIMCISI TARAFINDAN İMZALANMAMIŞ
 Your profile: soundcloud.com/you	Profiliniz: soundcloud.com/siz
 Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	Herhangi bir klasör ekleyin. Ağ sürücüleri Finder'da bağlandıktan sonra çalışır (Git › Sunucuya Bağlan ya da aşağıdaki Bağlan'ı kullanın); /Volumes altında görünürler.
 Add any folder, a mapped drive, or a \\server\share path.	Herhangi bir klasör, eşlenmiş bir sürücü ya da bir \\server\share yolu ekleyin.

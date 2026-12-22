@@ -337,6 +337,7 @@ Open a folder	폴더 열기
 UPDATE FAILED ({})	업데이트 실패 ({})
 Winamp EQ presets	Winamp EQ 프리셋
 {} - OPENED THE DOWNLOAD PAGE	{} - 다운로드 페이지를 열었습니다
+UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER	업데이트가 설치되지 않음: GAMP 제작자의 서명이 없습니다
 Your profile: soundcloud.com/you	내 프로필: soundcloud.com/you
 Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	아무 폴더나 추가하세요. 네트워크 드라이브는 Finder에서 마운트하면 사용할 수 있습니다(이동 › 서버에 연결, 또는 아래의 연결 사용). /Volumes 아래에 나타납니다.
 Add any folder, a mapped drive, or a \\server\share path.	아무 폴더, 매핑된 드라이브 또는 \\server\share 경로를 추가하세요.

@@ -337,6 +337,7 @@ Open a folder	Mở thư mục
 UPDATE FAILED ({})	CẬP NHẬT THẤT BẠI ({})
 Winamp EQ presets	Cài đặt sẵn EQ Winamp
 {} - OPENED THE DOWNLOAD PAGE	{} - ĐÃ MỞ TRANG TẢI VỀ
+UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER	CHƯA CÀI BẢN CẬP NHẬT: KHÔNG CÓ CHỮ KÝ CỦA NHÀ PHÁT TRIỂN GAMP
 Your profile: soundcloud.com/you	Hồ sơ của bạn: soundcloud.com/you
 Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	Thêm thư mục bất kỳ. Ổ mạng dùng được sau khi kết nối trong Finder (Đi › Kết nối với máy chủ, hoặc dùng Kết nối bên dưới); chúng xuất hiện trong /Volumes.
 Add any folder, a mapped drive, or a \\server\share path.	Thêm thư mục bất kỳ, ổ đĩa đã ánh xạ, hoặc đường dẫn \\server\share.

@@ -337,6 +337,7 @@ Open a folder	フォルダを開く
 UPDATE FAILED ({})	UPDATE FAILED ({})
 Winamp EQ presets	Winamp EQ プリセット
 {} - OPENED THE DOWNLOAD PAGE	{} - OPENED THE DOWNLOAD PAGE
+UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER	UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER
 Your profile: soundcloud.com/you	あなたのプロフィール: soundcloud.com/you
 Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	任意のフォルダを追加できます。ネットワークドライブは Finder で接続すると使えます（移動 › サーバへ接続、または下の「接続」）。/Volumes に表示されます。
 Add any folder, a mapped drive, or a \\server\share path.	任意のフォルダ、割り当てたドライブ、または \\server\share のパスを追加できます。

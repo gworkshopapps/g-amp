@@ -337,6 +337,7 @@ Open a folder	Abrir uma pasta
 UPDATE FAILED ({})	ATUALIZAÇÃO FALHOU ({})
 Winamp EQ presets	Presets de EQ do Winamp
 {} - OPENED THE DOWNLOAD PAGE	{} - PÁGINA DE DOWNLOAD ABERTA
+UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER	ATUALIZAÇÃO NÃO INSTALADA: NÃO FOI ASSINADA PELO AUTOR DO GAMP
 Your profile: soundcloud.com/you	Seu perfil: soundcloud.com/voce
 Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	Adicione qualquer pasta. Unidades de rede funcionam depois de conectadas no Finder (Ir › Conectar ao Servidor, ou use Conectar abaixo); elas aparecem em /Volumes.
 Add any folder, a mapped drive, or a \\server\share path.	Adicione qualquer pasta, uma unidade mapeada ou um caminho \\servidor\compartilhamento.

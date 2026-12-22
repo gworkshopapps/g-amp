@@ -54,6 +54,8 @@ pub enum Msg {
     Progress(u8),
     Ready(PathBuf, Release),
     Failed(String),
+    /// The download isn't signed by Gamp's maker: nothing was installed.
+    Refused,
 }
 
 /// "0.10.2" > "0.9.9", tolerating a leading "v".
@@ -154,16 +156,44 @@ fn private_dir() -> std::io::Result<PathBuf> {
 /// Whatever happens, Gamp opens again: the new one, or the old one,
 /// which then sees the update didn't take and opens the download page.
 const MAC: &str = r#"while kill -0 "$GAMP_PID" 2>/dev/null; do sleep 0.3; done
-if hdiutil attach -nobrowse -quiet -mountpoint "$GAMP_MOUNT" "$GAMP_FILE"; then
-  new=$(ls -d "$GAMP_MOUNT"/*.app | head -1)
-  rm -rf "$GAMP_APP.old"
-  # Only once the old app is safely aside is anything at its place touched.
-  if mv "$GAMP_APP" "$GAMP_APP.old"; then
-    if cp -R "$new" "$GAMP_APP"; then rm -rf "$GAMP_APP.old"; else rm -rf "$GAMP_APP"; mv "$GAMP_APP.old" "$GAMP_APP"; fi
-  fi
-  hdiutil detach -quiet "$GAMP_MOUNT"
+rm -rf "$GAMP_APP.old"
+# Only once the old app is safely aside is anything at its place touched.
+if mv "$GAMP_APP" "$GAMP_APP.old"; then
+  if cp -R "$GAMP_FILE" "$GAMP_APP"; then rm -rf "$GAMP_APP.old" "$GAMP_FILE"; else rm -rf "$GAMP_APP"; mv "$GAMP_APP.old" "$GAMP_APP"; fi
 fi
 open "$GAMP_APP""#;
+
+/// What macOS must find in a new Gamp.app: our bundle id, signed with our
+/// team's Developer ID, issued by Apple. codesign checks this itself; the
+/// team name it can print is only text that any signature may claim.
+const OURS: &str = r#"=identifier "co.fillinthe.gamp" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "84BQNM2S7G""#;
+
+fn signed_by_us(app: &Path) -> bool {
+    // A link would be checked at its target, which could change afterwards.
+    app.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && std::process::Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict", "-R", OURS]).arg(app).output().is_ok_and(|o| o.status.success())
+}
+
+/// Copies the app out of a downloaded disk image, next to it, and checks
+/// that copy: it is the one that gets installed.
+fn unpack(dmg: &Path) -> Result<PathBuf, Msg> {
+    use std::process::{Command, Stdio};
+    let (mount, app) = (dmg.with_extension("mount"), dmg.with_extension("app"));
+    let ok = |c: &mut Command| c.stdin(Stdio::null()).status().is_ok_and(|s| s.success());
+    if !ok(Command::new("/usr/bin/hdiutil").args(["attach", "-nobrowse", "-readonly", "-quiet", "-mountpoint"]).arg(&mount).arg(dmg)) {
+        return Err(Msg::Failed("the disk image doesn't open".into()));
+    }
+    let copied = ok(Command::new("/usr/bin/ditto").arg(mount.join("Gamp.app")).arg(&app));
+    ok(Command::new("/usr/bin/hdiutil").args(["detach", "-quiet"]).arg(&mount));
+    if !copied {
+        return Err(Msg::Failed("the disk image has no Gamp in it".into()));
+    }
+    if signed_by_us(&app) {
+        return Ok(app);
+    }
+    let _ = std::fs::remove_dir_all(&app);
+    Err(Msg::Refused)
+}
 
 /// Waits for Gamp to close, installs silently, starts it again.
 const WINDOWS: &str = "$p = Get-Process -Id $env:GAMP_PID -ErrorAction SilentlyContinue; if ($p) { $p.WaitForExit() }; Start-Process -Wait -FilePath $env:GAMP_FILE -ArgumentList '/S'; Start-Process -FilePath $env:GAMP_APP";
@@ -172,7 +202,7 @@ const APPIMAGE: &str = r#"while kill -0 "$GAMP_PID" 2>/dev/null; do sleep 0.3; d
 chmod +x "$GAMP_FILE" && mv -f "$GAMP_FILE" "$GAMP_APP"; "$GAMP_APP" &"#;
 
 fn finish(mut shell: std::process::Command, file: &Path, app: &Path) -> std::io::Result<std::process::Child> {
-    shell.env("GAMP_PID", std::process::id().to_string()).env("GAMP_FILE", file).env("GAMP_APP", app).env("GAMP_MOUNT", file.with_extension("mount")).spawn()
+    shell.env("GAMP_PID", std::process::id().to_string()).env("GAMP_FILE", file).env("GAMP_APP", app).spawn()
 }
 
 fn sh(script: &str) -> std::process::Command {
@@ -250,6 +280,8 @@ impl App {
                 }
                 Msg::Ready(file, r) => self.update_apply(&file, &r),
                 Msg::Failed(e) => self.update_by_hand(&gamp_ui::lang::tmf("UPDATE FAILED ({})", &[&e])),
+                // Not the download page: the same file is on it.
+                Msg::Refused => self.say("UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER"),
             }
             self.mark(crate::app::Kind::Main);
         }
@@ -324,14 +356,15 @@ impl App {
                 let file = dir.join(&name);
                 download(&url, &file, &tx).map(|_| file)
             });
-            match got {
-                Ok(file) => {
-                    let _ = tx.send(Msg::Ready(file, r));
+            let got = got.map_err(Msg::Failed).and_then(|file| {
+                if !cfg!(target_os = "macos") {
+                    return Ok(file);
                 }
-                Err(e) => {
-                    let _ = tx.send(Msg::Failed(e));
-                }
-            }
+                let app = unpack(&file);
+                let _ = std::fs::remove_file(&file);
+                app
+            });
+            let _ = tx.send(got.map_or_else(|e| e, |file| Msg::Ready(file, r)));
         });
     }
 
@@ -437,6 +470,58 @@ mod tests {
         }
         assert!(odd.join("Gamp.AppImage.ran").exists() && !file.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Signed by nobody, or by somebody who only says they are us.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_our_signature_will_do() {
+        let dir = private_dir().unwrap();
+        let app = dir.join("Gamp.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::copy("/bin/echo", app.join("Contents/MacOS/gamp")).unwrap();
+        std::fs::write(app.join("Contents/Info.plist"), r#"<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>co.fillinthe.gamp</string><key>CFBundleExecutable</key><string>gamp</string></dict></plist>"#).unwrap();
+        assert!(!signed_by_us(&app), "no signature of its own");
+        let run = |args: &[&str]| std::process::Command::new("/usr/bin/codesign").args(args).arg(&app).output().unwrap().status.success();
+        assert!(run(&["--force", "--sign", "-", "--team-identifier", "84BQNM2S7G"]));
+        assert!(run(&["--verify", "--deep", "--strict"]), "a sound signature, so only the maker is wrong");
+        assert!(!signed_by_us(&app));
+        assert!(!signed_by_us(Path::new("/System/Applications/Calculator.app")), "Apple's, not ours");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_new_app_takes_the_old_ones_place_or_the_old_one_stays() {
+        let dir = private_dir().unwrap();
+        let (new, app) = (dir.join("new.app"), dir.join("O'Brien $HOME.app"));
+        for (d, what) in [(&new, "new"), (&app, "old")] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::write(d.join("what"), what).unwrap();
+        }
+        // This test itself is what it would wait for, and nothing is opened.
+        let script = MAC.replace("kill -0", "false").replace("open ", "true ");
+        let swap = || assert!(finish(sh(&script), &new, &app).unwrap().wait().unwrap().success());
+        swap();
+        assert_eq!(std::fs::read_to_string(app.join("what")).unwrap(), "new");
+        assert!(!new.exists());
+        swap(); // nothing to copy this time
+        assert_eq!(std::fs::read_to_string(app.join("what")).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// GAMP_TEST_DMG=<file> GAMP_TEST_EXPECT=ok|refused, with --ignored.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn a_disk_image_by_hand() {
+        let got = match unpack(Path::new(&std::env::var("GAMP_TEST_DMG").unwrap())) {
+            Ok(_) => "ok".to_owned(),
+            Err(Msg::Refused) => "refused".into(),
+            Err(Msg::Failed(e)) => e,
+            Err(_) => unreachable!(),
+        };
+        assert_eq!(got, std::env::var("GAMP_TEST_EXPECT").unwrap());
     }
 
     #[test]

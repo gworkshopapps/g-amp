@@ -337,6 +337,7 @@ Open a folder	打开文件夹
 UPDATE FAILED ({})	UPDATE FAILED ({})
 Winamp EQ presets	Winamp 均衡器预设
 {} - OPENED THE DOWNLOAD PAGE	{} - OPENED THE DOWNLOAD PAGE
+UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER	UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER
 Your profile: soundcloud.com/you	你的主页：soundcloud.com/you
 Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	可添加任意文件夹。网络驱动器在“访达”中连接后即可使用（前往 › 连接服务器，或使用下方的“连接”）；它们显示在 /Volumes 下。
 Add any folder, a mapped drive, or a \\server\share path.	可添加任意文件夹、映射的驱动器，或 \\server\share 路径。

@@ -337,6 +337,7 @@ Open a folder	Apri una cartella
 UPDATE FAILED ({})	AGGIORNAMENTO FALLITO ({})
 Winamp EQ presets	Preset EQ di Winamp
 {} - OPENED THE DOWNLOAD PAGE	{} - APERTA LA PAGINA DI DOWNLOAD
+UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER	AGGIORNAMENTO NON INSTALLATO: NON È FIRMATO DALL'AUTORE DI GAMP
 Your profile: soundcloud.com/you	Il tuo profilo: soundcloud.com/tu
 Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	Aggiungi qualsiasi cartella. Le unità di rete funzionano una volta collegate nel Finder (Vai › Connessione al server, oppure usa Connetti qui sotto); compaiono in /Volumes.
 Add any folder, a mapped drive, or a \\server\share path.	Aggiungi qualsiasi cartella, un’unità di rete mappata o un percorso \\server\condivisione.

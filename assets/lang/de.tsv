@@ -337,6 +337,7 @@ Open a folder	Ordner öffnen
 UPDATE FAILED ({})	UPDATE FEHLGESCHLAGEN ({})
 Winamp EQ presets	Winamp-EQ-Presets
 {} - OPENED THE DOWNLOAD PAGE	{} - DOWNLOADSEITE GEÖFFNET
+UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER	UPDATE NICHT INSTALLIERT: NICHT VOM GAMP-HERSTELLER SIGNIERT
 Your profile: soundcloud.com/you	Dein Profil: soundcloud.com/du
 Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	Füge einen beliebigen Ordner hinzu. Netzlaufwerke funktionieren, sobald sie im Finder verbunden sind (Gehe zu › Mit Server verbinden oder unten „Verbinden“); sie erscheinen unter /Volumes.
 Add any folder, a mapped drive, or a \\server\share path.	Füge einen beliebigen Ordner, ein verbundenes Netzlaufwerk oder einen Pfad wie \\server\freigabe hinzu.
