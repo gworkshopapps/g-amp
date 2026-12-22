@@ -28,12 +28,24 @@ pub struct Release {
     /// What's new, as plain text.
     #[serde(default)]
     pub notes: String,
+    /// Something here can't wait: the update question opens by itself.
+    /// Otherwise the "Update Gamp" button is all that shows.
+    #[serde(default)]
+    pub urgent: bool,
+}
+
+/// Whether a release's text calls it urgent for version `ours`: it has the
+/// line `<!-- urgent-since: 0.3.43 -->` and `ours` is older than that. Every
+/// later release repeats the line. One that can't be read counts as none.
+fn urgent(body: &str, ours: &str) -> bool {
+    let since = body.split_once("<!-- urgent-since:").and_then(|(_, rest)| rest.split_once("-->")).map(|(v, _)| v.trim());
+    since.is_some_and(|v| v.split('.').count() == 3 && v.split('.').all(|p| p.parse::<u64>().is_ok()) && newer(v, ours))
 }
 
 /// A release's notes (Markdown) as a few lines of plain text for a dialog.
 pub fn plain_notes(md: &str) -> String {
     let mut out = String::new();
-    for line in md.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for line in md.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("<!--")) {
         let line = line.trim_start_matches('#').trim().replace("**", "");
         let line = match line.strip_prefix("- ") {
             Some(item) => format!("• {item}"),
@@ -99,7 +111,8 @@ fn check() -> Result<Option<Release>, String> {
         .unwrap_or_default();
     let names: Vec<String> = assets.iter().map(|a| a.0.clone()).collect();
     let asset = pick_asset(&names).map(|i| assets[i].clone());
-    Ok(Some(Release { version: tag.trim_start_matches('v').to_owned(), page: r["html_url"].as_str().unwrap_or("").to_owned(), asset, notes: plain_notes(r["body"].as_str().unwrap_or("")) }))
+    let body = r["body"].as_str().unwrap_or("");
+    Ok(Some(Release { version: tag.trim_start_matches('v').to_owned(), page: r["html_url"].as_str().unwrap_or("").to_owned(), asset, notes: plain_notes(body), urgent: urgent(body, env!("CARGO_PKG_VERSION")) }))
 }
 
 /// "Gamp 0.4.0 is out: update now?", with what's new. Later: it stays in the menu.
@@ -249,14 +262,14 @@ impl App {
         let msgs: Vec<Msg> = rx.try_iter().collect();
         for m in msgs {
             match m {
-                Msg::Checked(Ok(Some(r)), _) => {
+                Msg::Checked(Ok(Some(r)), said) => {
                     self.main.message = Some(gamp_ui::lang::tmf("GAMP {} IS OUT - RIGHT-CLICK › UPDATE", &[&r.version]));
                     self.message_until = Some(std::time::Instant::now() + Duration::from_secs(8));
                     self.update = Some(r.clone());
                     self.main.update = true;
                     if self.update_now {
                         self.update_install();
-                    } else {
+                    } else if said || r.urgent {
                         self.ask(crate::dialog::Ask::Update(question(&r)));
                     }
                 }
@@ -441,8 +454,19 @@ mod tests {
     }
 
     #[test]
+    fn only_an_urgent_update_asks_by_itself() {
+        let body = "- Fixes.\n\n<!-- urgent-since: 0.3.43 -->\n";
+        assert!(urgent(body, "0.3.42") && urgent(body, "0.2.99"));
+        assert!(!urgent(body, "0.3.43") && !urgent(body, "0.3.44") && !urgent(body, "0.4.0"));
+        for other in ["- Fixes.", "", "<!-- urgent-since: -->", "<!-- urgent-since: soon -->", "<!-- urgent-since: 9.x.1 -->", "<!-- urgent-since: 9.9.9", "urgent-since: 9.9.9"] {
+            assert!(!urgent(other, "0.3.42"), "{other}");
+        }
+        assert_eq!(plain_notes(body), "• Fixes.");
+    }
+
+    #[test]
     fn a_start_after_an_update_knows_whether_it_took() {
-        let r = Release { version: "0.4.0".into(), page: String::new(), asset: None, notes: String::new() };
+        let r = Release { version: "0.4.0".into(), page: String::new(), asset: None, notes: String::new(), urgent: false };
         assert!(failed_attempt(&r, "0.3.0"), "still the old version: it didn't take");
         assert!(!failed_attempt(&r, "0.4.0"));
         assert!(!failed_attempt(&r, "0.4.1"));

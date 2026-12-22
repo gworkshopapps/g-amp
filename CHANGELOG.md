@@ -7,6 +7,7 @@ What changed in each Gamp release. Downloads are on the Releases page.
 - **Your server sign-ins stay.** In 0.3.36 to 0.3.42, turning on Discord or signing in to Last.fm or ListenBrainz could erase the sign-ins for your music servers (Plex, Synology and others), and adding a server could erase the Discord, Last.fm and ListenBrainz ones. They no longer touch each other. Sign-ins that were already erased can't be brought back: please enter those again.
 - Mac: Gamp checks that an update is signed by its maker before it installs it.
 - Windows: updating works when your user folder has an apostrophe in its name.
+- Only an urgent update opens a box by itself. For any other, the "Update Gamp" button in the title bar is there until you update.
 - Damaged songs, playlists and skins no longer crash Gamp or make it hang.
 - Security fixes.
 
