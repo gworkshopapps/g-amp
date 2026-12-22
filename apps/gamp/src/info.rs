@@ -31,7 +31,7 @@ fn file_info(e: &Entry) -> (Vec<String>, Vec<(String, String)>, Option<f64>) {
     let mut tags = vec![String::new(); TAGS.len()];
     let mut rows = Vec::new();
     let mut duration = e.duration;
-    let Ok(file) = lofty::read_from_path(&e.path) else {
+    let Ok(file) = gamp_core::library::read_tags(&e.path) else {
         tags[0] = e.title.clone();
         tags[1] = e.artist.clone();
         return (tags, rows, duration);
@@ -91,7 +91,7 @@ fn save_tags(path: &std::path::Path, tags: &[String]) -> Result<(), String> {
     use lofty::config::WriteOptions;
     use lofty::prelude::*;
     use lofty::tag::Tag;
-    let mut file = lofty::read_from_path(path).map_err(|e| e.to_string())?;
+    let mut file = gamp_core::library::read_tags(path)?;
     if file.primary_tag_mut().is_none() {
         let t = file.primary_tag_type();
         file.insert_tag(Tag::new(t));
@@ -352,5 +352,40 @@ impl App {
             self.info.hots = iw::draw(&mut w.frame, &self.skin, &self.info.view);
             w.present();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Saving one field leaves the rest of the file's tag as it was.
+    #[test]
+    fn saving_a_title_keeps_what_the_box_does_not_show() {
+        let frame = |id: &[u8; 4], body: &[u8]| [&id[..], &(body.len() as u32).to_be_bytes(), &[0, 0], body].concat();
+        let chapter = [&b"c1\0"[..], &0u32.to_be_bytes(), &5000u32.to_be_bytes(), &[0xff; 8], &frame(b"TIT2", b"\x03One")].concat();
+        let frames = [
+            frame(b"TIT2", b"\x03Old"),
+            frame(b"TDRC", b"\x032001-05-03"),
+            frame(b"CHAP", &chapter),
+            frame(b"PRIV", b"me\0data"),
+            frame(b"TXXX", b"\x03MOOD\0calm"),
+        ]
+        .concat();
+        let mut file = [&b"ID3\x04\0\0\0\0"[..], &[(frames.len() >> 7) as u8, (frames.len() & 127) as u8], &frames].concat();
+        let mut audio = vec![0u8; 417];
+        audio[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0]);
+        file.extend(audio.repeat(50));
+        let path = std::env::temp_dir().join(format!("gamp-tags-{}.mp3", std::process::id()));
+        std::fs::write(&path, &file).unwrap();
+        let (mut tags, _, _) = file_info(&Entry { path: path.clone(), ..Default::default() });
+        tags[0] = "New".into();
+        save_tags(&path, &tags).unwrap();
+        let after = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let has = |b: &[u8]| after.windows(b.len()).any(|w| w == b);
+        let lost: Vec<&str> = [("New", &b"New"[..]), ("full date", b"2001-05-03"), ("chapters", b"CHAP"), ("private frame", b"PRIV"), ("own field", b"MOOD")].iter().filter(|(_, b)| !has(b)).map(|(n, _)| *n).collect();
+        assert!(lost.is_empty(), "lost: {lost:?}");
+        assert!(has(&audio.repeat(50)), "the music itself");
     }
 }

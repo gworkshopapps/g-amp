@@ -260,7 +260,7 @@ impl Source {
                     .ok_or_else(|| anyhow::anyhow!("no audio in this file"))?;
                 let params = track.codec_params.as_ref().and_then(|p| p.audio()).cloned().ok_or_else(|| anyhow::anyhow!("no audio in this file"))?;
                 let decoder = codecs().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
-                let rate = params.sample_rate.unwrap_or(44100);
+                let rate = believable(params.sample_rate.unwrap_or(44100))?;
                 let exact = track.time_base.zip(track.duration).and_then(|(tb, d)| tb.calc_duration(d)).map(|t| t.as_secs_f64());
                 // MKV/WebM give the length for the whole file only.
                 let media = format.media_info();
@@ -335,7 +335,7 @@ impl Source {
                 }
                 // Some streams change rate or channels mid-way.
                 let spec = decoded.spec().clone();
-                m.info.rate = spec.rate();
+                m.info.rate = believable(spec.rate())?;
                 let ch = spec.channels().count();
                 m.info.channels = ch as u16;
                 decoded.copy_to_vec_interleaved(&mut m.buf);
@@ -426,6 +426,13 @@ impl Source {
             }
         }
     }
+}
+
+/// A damaged file can claim any sample rate: 0 has no way to be converted, and
+/// billions would take minutes and gigabytes. The highest real ones are DSD's.
+fn believable(rate: u32) -> anyhow::Result<u32> {
+    anyhow::ensure!((100..=12_288_000).contains(&rate), "malformed file: a sample rate of {rate} Hz");
+    Ok(rate)
 }
 
 /// Symphonia's "core (probe): no suitable format reader found", in words that
@@ -582,6 +589,22 @@ mod tests {
         assert!(matches!(s.next(&mut Vec::new()), Ok(Some(()))));
         s.seek(0.5).unwrap();
         assert!(matches!(s.next(&mut Vec::new()), Ok(Some(()))));
+    }
+
+    #[test]
+    fn a_made_up_sample_rate_is_refused() {
+        let wav = |rate: u32| {
+            let mut f = b"RIFF\x24\x10\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+            f.extend(rate.to_le_bytes());
+            f.extend(rate.wrapping_mul(2).to_le_bytes());
+            f.extend(b"\x02\0\x10\0data\0\x10\0\0");
+            f.resize(44 + 4096, 0);
+            open(f)
+        };
+        assert!(wav(44_100).is_ok() && wav(768_000).is_ok());
+        for bad in [0, 1, u32::MAX, 4_144_016_452] {
+            assert!(wav(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

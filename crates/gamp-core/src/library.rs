@@ -183,6 +183,15 @@ fn is_audio(path: &Path) -> bool {
     AUDIO_TYPES.iter().any(|(e, _)| *e == ext)
 }
 
+/// A file's tags. lofty panics on some damaged files (0.22: an Opus header
+/// that claims no channels): that file has no tags, and Gamp goes on.
+pub fn read_tags(path: &Path) -> Result<lofty::file::TaggedFile, String> {
+    match std::panic::catch_unwind(|| lofty::read_from_path(path)) {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err("damaged file".into()),
+    }
+}
+
 fn read_track(path: &Path, size: u64, mtime: f64) -> (Track, bool) {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut t = Track {
@@ -198,7 +207,7 @@ fn read_track(path: &Path, size: u64, mtime: f64) -> (Track, bool) {
         genre: String::new(),
         duration: None,
     };
-    match lofty::read_from_path(path) {
+    match read_tags(path) {
         Ok(file) => {
             let secs = file.properties().duration().as_secs_f64();
             if secs > 0.0 {
@@ -286,6 +295,22 @@ fn scan(state: &Arc<Mutex<State>>, folders: &[PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_file_does_not_end_the_scan() {
+        // An Ogg page holding an Opus header with 0 channels.
+        let page = |flags: u8, seq: u8, body: &[u8]| [&b"OggS\0"[..], &[flags], &[0; 8], &[1, 0, 0, 0, seq, 0, 0, 0], &[0; 4], &[1, body.len() as u8], body].concat();
+        let file = [page(2, 0, b"OpusHead\x01\x00\0\0\x80\xbb\0\0\0\0\0"), page(0, 1, b"OpusTags\0\0\0\0\0\0\0\0"), page(4, 2, &[0; 20])].concat();
+        let dir = std::env::temp_dir().join(format!("gamp-scan-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.opus"), &file).unwrap();
+        std::fs::write(dir.join("b.mp3"), b"x").unwrap();
+        assert!(std::panic::catch_unwind(|| lofty::read_from_path(dir.join("a.opus")).is_ok()).is_err(), "lofty is fixed: read_tags can go");
+        let st = Arc::new(Mutex::new(State { tracks: HashMap::new(), status: Status::default() }));
+        scan(&st, std::slice::from_ref(&dir));
+        assert_eq!(st.lock().unwrap().tracks.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_share_that_is_not_there_keeps_its_tracks() {

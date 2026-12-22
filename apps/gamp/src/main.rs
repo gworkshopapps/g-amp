@@ -214,8 +214,9 @@ fn crash_log(data: &std::path::Path) -> Option<String> {
     let write = path.clone();
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if info.location().is_some_and(|l| only_media_keys(l.file())) {
-            log::info!("media keys unavailable: {info}");
+        if info.location().is_some_and(|l| only_media_keys(l.file()) || l.file().contains("/lofty-")) {
+            // (A damaged file lofty panics on is caught in gamp_core::library::read_tags.)
+            log::info!("not a crash: {info}");
             return;
         }
         let text = format!("Gamp {} crashed: {info}\n", env!("CARGO_PKG_VERSION"));
