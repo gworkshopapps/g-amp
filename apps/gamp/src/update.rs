@@ -135,6 +135,52 @@ fn download(url: &str, to: &Path, tx: &mpsc::Sender<Msg>) -> Result<(), String> 
     Ok(())
 }
 
+/// A new folder only this user can write in: on Linux the temporary folder
+/// is everyone's, and another user could have made one by a name they guess,
+/// to swap the download before it runs.
+fn private_dir() -> std::io::Result<PathBuf> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("gamp-update-{}-{now}", std::process::id()));
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&dir).map(|_| dir)
+}
+
+/// The scripts that finish an update once Gamp (GAMP_PID) has quit. Paths
+/// come in as variables, so a quote or a $ in a folder's name can't break
+/// them ("C:\Users\O'Brien").
+///
+/// Whatever happens, Gamp opens again: the new one, or the old one,
+/// which then sees the update didn't take and opens the download page.
+const MAC: &str = r#"while kill -0 "$GAMP_PID" 2>/dev/null; do sleep 0.3; done
+if hdiutil attach -nobrowse -quiet -mountpoint "$GAMP_MOUNT" "$GAMP_FILE"; then
+  new=$(ls -d "$GAMP_MOUNT"/*.app | head -1)
+  rm -rf "$GAMP_APP.old"
+  # Only once the old app is safely aside is anything at its place touched.
+  if mv "$GAMP_APP" "$GAMP_APP.old"; then
+    if cp -R "$new" "$GAMP_APP"; then rm -rf "$GAMP_APP.old"; else rm -rf "$GAMP_APP"; mv "$GAMP_APP.old" "$GAMP_APP"; fi
+  fi
+  hdiutil detach -quiet "$GAMP_MOUNT"
+fi
+open "$GAMP_APP""#;
+
+/// Waits for Gamp to close, installs silently, starts it again.
+const WINDOWS: &str = "$p = Get-Process -Id $env:GAMP_PID -ErrorAction SilentlyContinue; if ($p) { $p.WaitForExit() }; Start-Process -Wait -FilePath $env:GAMP_FILE -ArgumentList '/S'; Start-Process -FilePath $env:GAMP_APP";
+
+const APPIMAGE: &str = r#"while kill -0 "$GAMP_PID" 2>/dev/null; do sleep 0.3; done
+chmod +x "$GAMP_FILE" && mv -f "$GAMP_FILE" "$GAMP_APP"; "$GAMP_APP" &"#;
+
+fn finish(mut shell: std::process::Command, file: &Path, app: &Path) -> std::io::Result<std::process::Child> {
+    shell.env("GAMP_PID", std::process::id().to_string()).env("GAMP_FILE", file).env("GAMP_APP", app).env("GAMP_MOUNT", file.with_extension("mount")).spawn()
+}
+
+fn sh(script: &str) -> std::process::Command {
+    let mut c = std::process::Command::new("sh");
+    c.arg("-c").arg(script);
+    c
+}
+
 /// The .app this program runs from (macOS), or None when run loose.
 fn this_bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -274,11 +320,12 @@ impl App {
         self.update_rx = Some(rx);
         self.say("DOWNLOADING UPDATE…");
         std::thread::spawn(move || {
-            let dir = std::env::temp_dir().join(format!("gamp-update-{}", std::process::id()));
-            let _ = std::fs::create_dir_all(&dir);
-            let file = dir.join(&name);
-            match download(&url, &file, &tx) {
-                Ok(()) => {
+            let got = private_dir().map_err(|e| e.to_string()).and_then(|dir| {
+                let file = dir.join(&name);
+                download(&url, &file, &tx).map(|_| file)
+            });
+            match got {
+                Ok(file) => {
                     let _ = tx.send(Msg::Ready(file, r));
                 }
                 Err(e) => {
@@ -291,53 +338,20 @@ impl App {
     /// Hands over to a small script that swaps the app once Gamp has
     /// quit, then starts the new one.
     fn update_apply(&mut self, file: &Path, r: &Release) {
-        let pid = std::process::id();
         let result: Result<(), String> = if cfg!(target_os = "macos") {
             match this_bundle() {
                 None => Err("run Gamp from its .app to update it".into()),
                 // Run from the disk image, or from where macOS keeps apps that
                 // weren't moved (App Translocation): nothing can be replaced there.
                 Some(app) if !can_write_beside(&app) => Err("Gamp can't replace itself where it is".into()),
-                Some(app) => {
-                    let mount = file.with_extension("mount");
-                    // Whatever happens, Gamp opens again: the new one, or the old one,
-                    // which then sees the update didn't take and opens the download page.
-                    let script = format!(
-                        r#"while kill -0 {pid} 2>/dev/null; do sleep 0.3; done
-if hdiutil attach -nobrowse -quiet -mountpoint "{m}" "{f}"; then
-  new=$(ls -d "{m}"/*.app | head -1)
-  rm -rf "{a}.old"
-  # Only once the old app is safely aside is anything at its place touched.
-  if mv "{a}" "{a}.old"; then
-    if cp -R "$new" "{a}"; then rm -rf "{a}.old"; else rm -rf "{a}"; mv "{a}.old" "{a}"; fi
-  fi
-  hdiutil detach -quiet "{m}"
-fi
-open "{a}""#,
-                        m = mount.display(),
-                        f = file.display(),
-                        a = app.display()
-                    );
-                    std::process::Command::new("sh").arg("-c").arg(script).spawn().map(|_| ()).map_err(|e| e.to_string())
-                }
+                Some(app) => finish(sh(MAC), file, &app).map(|_| ()).map_err(|e| e.to_string()),
             }
         } else if cfg!(windows) {
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-            // Wait for Gamp to close, install silently, start it again.
-            let script = format!(
-                "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.WaitForExit() }}; Start-Process -Wait -FilePath '{f}' -ArgumentList '/S'; Start-Process -FilePath '{exe}'",
-                f = file.display()
-            );
-            std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).spawn().map(|_| ()).map_err(|e| e.to_string())
+            let mut shell = std::process::Command::new("powershell");
+            shell.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", WINDOWS]);
+            std::env::current_exe().and_then(|exe| finish(shell, file, &exe)).map(|_| ()).map_err(|e| e.to_string())
         } else if let Some(image) = std::env::var_os("APPIMAGE").filter(|_| file.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage"))) {
-            let image = PathBuf::from(image);
-            let script = format!(
-                r#"while kill -0 {pid} 2>/dev/null; do sleep 0.3; done
-chmod +x "{f}" && mv -f "{f}" "{i}"; "{i}" &"#,
-                f = file.display(),
-                i = image.display()
-            );
-            std::process::Command::new("sh").arg("-c").arg(script).spawn().map(|_| ()).map_err(|e| e.to_string())
+            finish(sh(APPIMAGE), file, Path::new(&image)).map(|_| ()).map_err(|e| e.to_string())
         } else {
             // A .deb needs the system's installer (and your password).
             crate::backend::open_in_browser(&file.display().to_string());
@@ -399,6 +413,30 @@ mod tests {
         assert!(failed_attempt(&r, "0.3.0"), "still the old version: it didn't take");
         assert!(!failed_attempt(&r, "0.4.0"));
         assert!(!failed_attempt(&r, "0.4.1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_lands_in_a_folder_with_an_odd_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_dir().unwrap();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        let odd = dir.join("O'Brien \"$HOME\" `x`");
+        std::fs::create_dir_all(&odd).unwrap();
+        let (file, app) = (odd.join("new.AppImage"), odd.join("Gamp.AppImage"));
+        std::fs::write(&file, "#!/bin/sh\necho new > \"$0.ran\"\n").unwrap();
+        std::fs::write(&app, "old").unwrap();
+        // This test itself is what it would wait for.
+        let script = APPIMAGE.replace("kill -0", "false");
+        assert!(finish(sh(&script), &file, &app).unwrap().wait().unwrap().success());
+        for _ in 0..100 {
+            if odd.join("Gamp.AppImage.ran").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(odd.join("Gamp.AppImage.ran").exists() && !file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
