@@ -88,13 +88,13 @@ impl App {
                     title: Some(&e.title),
                     artist: (!e.artist.is_empty()).then_some(e.artist.as_str()),
                     album: None,
-                    duration: e.duration.map(Duration::from_secs_f64),
+                    duration: e.duration.and_then(|d| Duration::try_from_secs_f64(d).ok()),
                     cover_url: cover.as_deref(),
                 });
             }
         }
         if m.shown != (title.clone(), state) || self.main.state == gamp_ui::main_window::PlayState::Playing && self.media_at.elapsed() > Duration::from_secs(5) {
-            let progress = Some(MediaPosition(Duration::from_secs_f64(self.main.elapsed.max(0.0))));
+            let progress = Some(MediaPosition(Duration::try_from_secs_f64(self.main.elapsed).unwrap_or_default()));
             let playback = match self.main.state {
                 gamp_ui::main_window::PlayState::Playing => MediaPlayback::Playing { progress },
                 gamp_ui::main_window::PlayState::Paused => MediaPlayback::Paused { progress },
@@ -137,7 +137,7 @@ fn cover(e: &crate::playlist::Entry) -> Option<String> {
             return Some(file_url(&p));
         }
     }
-    let embedded = lofty::read_from_path(&e.path).ok().and_then(|f| {
+    let embedded = gamp_core::library::read_tags(&e.path).ok().and_then(|f| {
         let tag = f.primary_tag().or_else(|| f.first_tag())?;
         let pic = tag.pictures().iter().find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront).or_else(|| tag.pictures().first())?;
         let ext = if pic.mime_type() == Some(&lofty::picture::MimeType::Png) { "png" } else { "jpg" };

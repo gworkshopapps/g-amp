@@ -27,7 +27,7 @@ impl Entry {
     pub fn read(path: &Path) -> Entry {
         use lofty::prelude::*;
         let mut e = Entry { path: path.to_path_buf(), ..Default::default() };
-        if let Ok(file) = lofty::read_from_path(path) {
+        if let Ok(file) = gamp_core::library::read_tags(path) {
             let d = file.properties().duration().as_secs_f64();
             if d > 0.0 {
                 e.duration = Some(d);
@@ -83,15 +83,26 @@ fn is_cue(p: &Path) -> bool {
 /// Files, and every audio file inside folders, in name order. A folder's
 /// CUE sheet stands for the files it splits into tracks.
 pub fn expand(paths: &[PathBuf]) -> Vec<PathBuf> {
+    expand_in(paths, &mut Vec::new())
+}
+
+/// `above`: the folders being read, so a link back to one of them isn't followed round and round.
+fn expand_in(paths: &[PathBuf], above: &mut Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for p in paths {
         if p.is_dir() {
+            let real = p.canonicalize().unwrap_or_else(|_| p.clone());
+            if above.contains(&real) {
+                continue;
+            }
+            above.push(real);
             let mut inner: Vec<PathBuf> = std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
             inner.sort_by_key(|p| p.to_string_lossy().to_lowercase());
             inner.retain(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')));
             let split: std::collections::HashSet<PathBuf> = inner.iter().filter(|p| is_cue(p)).flat_map(|c| gamp_core::cue::read(c).unwrap_or_default()).map(|t| t.file).collect();
             inner.retain(|p| !split.contains(p));
-            out.extend(expand(&inner));
+            out.extend(expand_in(&inner, above));
+            above.pop();
         } else if is_audio(p) || is_cue(p) {
             out.push(p.clone());
         }
@@ -140,12 +151,19 @@ fn decode(bytes: &[u8]) -> String {
     if bad { encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned() } else { text.into_owned() }
 }
 
+/// Seconds as a playlist writes them; not "inf", "NaN" or more than a year.
+fn secs(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|d| (0.0..3.2e7).contains(d))
+}
+
 fn listed(place: &str, base: &Path, title: String, duration: Option<f64>) -> Option<Listed> {
     if let Some(file) = place.strip_prefix("file:") {
         // file:///folder/a%20b.mp3, file://localhost/C:/…, and Winamp 3's file:C:\…
         let file = unpercent(file.trim_start_matches("//localhost").trim_start_matches("//"));
         let file = if file.as_bytes().get(2) == Some(&b':') { file.trim_start_matches('/') } else { &file };
-        return listed(file, base, title, duration);
+        // Not `listed` again: "file:file:file:…" has no end.
+        let p = find(file, base);
+        return is_audio(&p).then_some(Listed::File(p));
     }
     if place.contains("://") {
         let title = if title.is_empty() { place.to_owned() } else { title };
@@ -208,11 +226,11 @@ fn parse_m3u(text: &str, base: &Path) -> Vec<Listed> {
     for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Some(info) = l.strip_prefix("#EXTINF:") {
             let (secs, name) = info.split_once(',').unwrap_or((info, ""));
-            duration = secs.trim().parse::<f64>().ok().filter(|d| *d > 0.0);
+            duration = self::secs(secs).filter(|d| *d > 0.0);
             title = name.trim().to_owned();
         } else if let Some(range) = l.strip_prefix("#EXTGAMP-PART:") {
             let (a, b) = range.split_once(',').unwrap_or((range, ""));
-            part = a.trim().parse::<f64>().ok().map(|a| (a, b.trim().parse::<f64>().ok()));
+            part = secs(a).map(|a| (a, secs(b)));
         } else if !l.starts_with('#') {
             let item = listed(l, base, std::mem::take(&mut title), duration.take());
             out.extend(match (item, part.take()) {
@@ -236,7 +254,7 @@ fn parse_pls(text: &str, base: &Path) -> Vec<Listed> {
         } else if let Some(n) = field("title") {
             rows.entry(n).or_default().1 = v.to_owned();
         } else if let Some(n) = field("length") {
-            rows.entry(n).or_default().2 = v.parse::<f64>().ok().filter(|d| *d > 0.0);
+            rows.entry(n).or_default().2 = secs(v).filter(|d| *d > 0.0);
         }
     }
     rows.into_values().filter(|(f, _, _)| !f.is_empty()).filter_map(|(f, t, d)| listed(&f, base, t, d)).collect()
@@ -462,6 +480,30 @@ mod tests {
         std::fs::write(&pls, "[playlist]\nNumberOfEntries=2\nFile1=a.mp3\nTitle1=Song\nLength1=12\nFile2=https://x.example/live\nTitle2=Live One\nLength2=-1\n").unwrap();
         let got = read_list(&pls);
         assert_eq!(got, vec![Listed::File(dir.join("a.mp3")), Listed::Link { url: "https://x.example/live".into(), title: "Live One".into(), duration: None }]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn made_up_times_and_nested_addresses_do_no_harm() {
+        let base = Path::new("/m");
+        for bad in ["inf", "NaN", "1e300", "-5"] {
+            let got = parse_m3u(&format!("#EXTINF:{bad},T\nhttp://x.example/a.mp3\n#EXTGAMP-PART:{bad},{bad}\nb.mp3\n"), base);
+            assert_eq!(got[0], Listed::Link { url: "http://x.example/a.mp3".into(), title: "T".into(), duration: None }, "{bad}");
+            assert_eq!(got[1], Listed::File("/m/b.mp3".into()), "{bad}");
+        }
+        let got = parse_pls("File1=http://x.example/a.mp3\nLength1=1e300\n", base);
+        assert!(matches!(&got[0], Listed::Link { duration: None, .. }));
+        parse_m3u(&"file:".repeat(100_000), base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_linked_into_themselves_are_read_once() {
+        let dir = std::env::temp_dir().join(format!("gamp-loop-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        std::fs::write(dir.join("in/a.mp3"), b"").unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("in/up")).unwrap();
+        assert_eq!(expand(std::slice::from_ref(&dir)), [dir.join("in/a.mp3")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
