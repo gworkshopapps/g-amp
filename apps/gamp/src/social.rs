@@ -45,10 +45,20 @@ pub enum Outcome {
 
 impl Social {
     pub fn new(dir: &Path) -> Social {
-        let file = dir.join("accounts.json");
-        let accounts: Accounts = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // Not accounts.json: the music servers' sign-ins are kept there, and
+        // until 0.3.43 these wrote over them (and they over these).
+        let file = dir.join("social.json");
+        let read = |p: &Path| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).filter(serde_json::Value::is_object).and_then(|v| serde_json::from_value::<Accounts>(v).ok());
+        let kept = read(&file);
+        let moved = kept.is_none().then(|| read(&dir.join("accounts.json"))).flatten();
+        let moving = moved.is_some();
+        let accounts = kept.or(moved).unwrap_or_default();
         let mut s = Social { accounts, file, scrobbler: Scrobbler::new(dir), presence: None, now: None, track: Track::default(), pending: None, status: String::new() };
-        s.apply();
+        if moving {
+            s.save();
+        } else {
+            s.apply();
+        }
         s
     }
 
@@ -159,6 +169,28 @@ impl Social {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// gamp-core keeps the music servers' sign-ins in accounts.json.
+    #[test]
+    fn sign_ins_here_leave_the_music_servers_alone() {
+        let dir = std::env::temp_dir().join(format!("gamp-social-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let servers = br#"[{"id":"plex-1","kind":"plex","token":"t"}]"#;
+        std::fs::write(dir.join("accounts.json"), servers).unwrap();
+        let mut s = Social::new(&dir);
+        s.accounts.discord = true;
+        s.save();
+        assert_eq!(std::fs::read(dir.join("accounts.json")).unwrap(), servers);
+        assert!(Social::new(&dir).accounts.discord);
+        // 0.3.36 to 0.3.42 kept them there: they come along.
+        let old = dir.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("accounts.json"), br#"{"listenbrainz":["tok","ann"]}"#).unwrap();
+        assert_eq!(Social::new(&old).accounts.listenbrainz, Some(("tok".into(), "ann".into())));
+        std::fs::write(old.join("accounts.json"), servers).unwrap();
+        assert_eq!(Social::new(&old).accounts.listenbrainz, Some(("tok".into(), "ann".into())));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn a_track_is_scrobbled_once_after_enough_listening() {
