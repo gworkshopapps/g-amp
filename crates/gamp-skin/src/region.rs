@@ -6,6 +6,9 @@ use std::collections::HashMap;
 /// "equalizerws") → polygons.
 pub type Regions = HashMap<String, Vec<Vec<(i32, i32)>>>;
 
+/// More than any real skin's window shape has.
+const MAX_POINTS: usize = 20_000;
+
 pub fn parse(text: &str) -> Regions {
     let mut out = Regions::new();
     let mut section = String::new();
@@ -18,15 +21,9 @@ pub fn parse(text: &str) -> Regions {
             return;
         }
         let mut polys = Vec::new();
-        let mut i = 0;
+        let mut left = points.chunks_exact(2).take(MAX_POINTS);
         for c in counts.iter() {
-            let mut poly = Vec::new();
-            for _ in 0..*c {
-                if i + 1 < points.len() {
-                    poly.push((points[i], points[i + 1]));
-                }
-                i += 2;
-            }
+            let poly: Vec<(i32, i32)> = left.by_ref().take(*c).map(|p| (p[0], p[1])).collect();
             if poly.len() >= 3 {
                 polys.push(poly);
             }
@@ -82,6 +79,14 @@ pub fn mask(polys: &[Vec<(i32, i32)>], width: u32, height: u32) -> Vec<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_made_up_number_of_points_does_not_hang() {
+        let started = std::time::Instant::now();
+        let r = super::parse(&format!("[Normal]\nNumPoints={}\nPointList=0,0,275,0,275,116,0,116", "2000000000,".repeat(20)));
+        assert_eq!(r["normal"].len(), 1);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
     #[test]
     fn rectangle_with_a_notch() {
         let r = super::parse("[Normal]\nNumPoints=4\nPointList=0,0, 275,0, 275,116, 0,116\n[WindowShade]\nNumPoints=4\nPointList=0,0,275,0,275,14,0,14");

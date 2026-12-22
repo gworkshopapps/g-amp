@@ -119,10 +119,7 @@ pub struct Skin {
 
 fn parse_color(v: &str) -> Option<[u8; 3]> {
     let h = v.trim().trim_start_matches('#');
-    if h.len() < 6 {
-        return None;
-    }
-    let n = u32::from_str_radix(&h[..6], 16).ok()?;
+    let n = u32::from_str_radix(h.get(..6)?, 16).ok()?;
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
@@ -153,6 +150,19 @@ pub fn parse_viscolor(text: &str) -> Vec<[u8; 3]> {
         .collect()
 }
 
+/// The most a skin may unpack to, and a sheet's longest side: real ones are
+/// a few MB and a few hundred pixels, and a small file can claim gigabytes.
+const MAX_UNPACKED: u64 = 64 << 20;
+const MAX_SIDE: u32 = 4096;
+
+fn picture(data: &[u8]) -> image::ImageResult<RgbaImage> {
+    let mut r = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(MAX_SIDE), Some(MAX_SIDE));
+    r.limits(limits);
+    Ok(r.decode()?.to_rgba8())
+}
+
 impl Skin {
     /// Gamp's own skin.
     pub fn default_skin() -> Skin {
@@ -168,6 +178,7 @@ impl Skin {
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
         // Skins nest files in folders and use any case; match on the base name.
         let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut left = MAX_UNPACKED;
         for i in 0..zip.len() {
             let mut f = zip.by_index(i)?;
             if f.is_dir() {
@@ -175,16 +186,17 @@ impl Skin {
             }
             let name = f.name()?.rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase();
             let mut data = Vec::new();
-            f.read_to_end(&mut data)?;
+            f.by_ref().take(left + 1).read_to_end(&mut data)?;
+            left = left.checked_sub(data.len() as u64).ok_or_else(|| anyhow::anyhow!("it's too big"))?;
             files.insert(name, data);
         }
         let mut sheets = HashMap::new();
         for (sheet, file) in SHEETS {
             let found = ["bmp", "png"].iter().find_map(|ext| files.get(&format!("{file}.{ext}")));
             if let Some(data) = found {
-                match image::load_from_memory(data) {
+                match picture(data) {
                     Ok(img) => {
-                        sheets.insert(*sheet, img.to_rgba8());
+                        sheets.insert(*sheet, img);
                     }
                     Err(e) => log::warn!("skin: can't read {file}: {e}"),
                 }
@@ -293,6 +305,28 @@ mod tests {
         assert_eq!(p.font, "Arial");
         let v = parse_viscolor("0,0,0, // color 0 = black\n24,33,41 // grid\n");
         assert_eq!(v, vec![[0, 0, 0], [24, 33, 41]]);
+    }
+
+    #[test]
+    fn a_colour_with_odd_letters_is_passed_over() {
+        // Old skins are Windows text: one letter there becomes three bytes here.
+        let text = String::from_utf8_lossy(b"Normal=#00FF0\xe9\nCurrent=\xe9\xe9\xe9\nSelectedBG=#0000FF").into_owned();
+        let p = parse_pledit(&text);
+        assert_eq!((p.normal, p.selected_bg), (PlaylistStyle::default().normal, [0, 0, 255]));
+    }
+
+    #[test]
+    fn a_skin_that_unpacks_to_too_much_is_refused() {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..5 {
+            z.start_file(format!("{i}.txt"), zip::write::SimpleFileOptions::default()).unwrap();
+            for _ in 0..30 {
+                std::io::Write::write_all(&mut z, &vec![0u8; 1 << 20]).unwrap();
+            }
+        }
+        let wsz = z.finish().unwrap().into_inner();
+        assert!(wsz.len() < 1 << 20);
+        assert!(Skin::from_wsz(&wsz, &Skin::default_skin()).is_err());
     }
 
     #[test]
