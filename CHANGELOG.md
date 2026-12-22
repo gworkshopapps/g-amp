@@ -2,6 +2,14 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## 0.3.43 (2026-12-22)
+
+- **Your server sign-ins stay.** In 0.3.36 to 0.3.42, turning on Discord or signing in to Last.fm or ListenBrainz could erase the sign-ins for your music servers (Plex, Synology and others), and adding a server could erase the Discord, Last.fm and ListenBrainz ones. They no longer touch each other. Sign-ins that were already erased can't be brought back: please enter those again.
+- Mac: Gamp checks that an update is signed by its maker before it installs it.
+- Windows: updating works when your user folder has an apostrophe in its name.
+- Damaged songs, playlists and skins no longer crash Gamp or make it hang.
+- Security fixes.
+
 ## 0.3.42 (2026-12-21)
 
 - Linux: on a Wayland desktop such as GNOME or KDE, Gamp opens only the windows you left open, docked together, instead of all of them in a pile. It runs through XWayland where there is one; `GAMP_WAYLAND=1` keeps it on Wayland itself.
