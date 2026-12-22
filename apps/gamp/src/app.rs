@@ -1227,10 +1227,16 @@ impl App {
         self.playlist.current().map(|e| e.start).unwrap_or(0.0)
     }
 
+    /// A track from before the last one loaded: the engine names it until it
+    /// gets to the new one. It says nothing about where the list is now.
+    fn old_news(&self, id: u64) -> bool {
+        self.loaded.is_some_and(|loaded| id < loaded)
+    }
+
     /// Which row is heard, and how far into it: a file split into parts
     /// (CUE tracks, chapters) plays on from one part into the next.
     pub(crate) fn heard_part(&self, s: &gamp_audio::Status) -> Option<(usize, f64)> {
-        let mut i = *self.ids.get(&s.track?)?;
+        let mut i = *self.ids.get(&s.track.filter(|id| !self.old_news(*id))?)?;
         for _ in 0..self.playlist.entries.len() {
             let e = self.playlist.entries.get(i)?;
             match self.playlist.after(i) {
@@ -1318,6 +1324,7 @@ impl App {
     fn poll_audio(&mut self) {
         while let Ok(e) = self.player.events().try_recv() {
             match e {
+                AudioEvent::Started { id, .. } if self.old_news(id) => {}
                 AudioEvent::Started { id, format } => {
                     if !format.seekable {
                         // It can't be taken to a place: it plays from where it is.
@@ -3596,6 +3603,25 @@ mod tests {
         app.lib_artist();
         assert_eq!(app.lib.view.search.value, "https://soundcloud.com/porter-robinson");
         assert!(!app.pending_stream);
+    }
+
+    /// Just after a row is picked, the engine still names the track before it:
+    /// that must not move the list back, or a damaged row is followed by the
+    /// one after the old track.
+    #[test]
+    fn what_played_before_does_not_move_the_list_back() {
+        let dir = songs("old-news", 3, 3);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], true);
+        app.play_index(0);
+        settle(&mut app);
+        let before = app.player.status();
+        assert_eq!(app.heard_part(&before).map(|p| p.0), Some(0));
+        app.play_index(2);
+        assert!(app.heard_part(&before).is_none());
+        settle(&mut app);
+        assert_eq!(app.heard_part(&app.player.status()).map(|p| p.0), Some(2));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
