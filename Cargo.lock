@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "gamp"
-version = "0.3.44"
+version = "0.3.45"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "gamp-audio"
-version = "0.3.44"
+version = "0.3.45"
 dependencies = [
  "anyhow",
  "audioadapter-buffers",
@@ -1570,7 +1570,7 @@ dependencies = [
 
 [[package]]
 name = "gamp-core"
-version = "0.3.44"
+version = "0.3.45"
 dependencies = [
  "anyhow",
  "axum",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "gamp-skin"
-version = "0.3.44"
+version = "0.3.45"
 dependencies = [
  "anyhow",
  "image",
@@ -1618,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "gamp-ui"
-version = "0.3.44"
+version = "0.3.45"
 dependencies = [
  "ab_glyph",
  "fontdue",
@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "gamp-vis"
-version = "0.3.44"
+version = "0.3.45"
 
 [[package]]
 name = "generic-array"
@@ -4538,7 +4538,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "skin-gen"
-version = "0.3.44"
+version = "0.3.45"
 dependencies = [
  "image",
  "serde_json",

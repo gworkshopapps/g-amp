@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.45 (2026-12-23)
 
 - **G-Drop has a search bar:** click it (or press /) and type part of a name. The list opens beside the picture; up and down try presets as you go, Enter keeps one. It isn't there in full screen, and the long Presets menu is gone.
 - **24 new visualizers**, 72 in all: spirals, helixes, roses, turning polygons, fountains and rain.
