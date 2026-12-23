@@ -2135,19 +2135,35 @@ impl App {
         Some(items)
     }
 
-    /// The selected tracks into Favorites, playing from where they play now.
-    fn pl_favorite(&mut self) {
-        let items: Vec<gamp_core::sources::Item> = (self.pl.selected.iter())
+    /// These playlist rows into Favorites, playing from where they play now.
+    fn favorite(&mut self, rows: &BTreeSet<usize>) {
+        let items: Vec<gamp_core::sources::Item> = (rows.iter())
             .filter_map(|&i| self.playlist.entries.get(i))
             .map(|e| {
-                // A loose file keeps its path; lib_send reads it back.
-                let id = match &e.url { Some(u) => format!("playlist\u{1f}{u}"), None => format!("file\u{1f}{}", e.path.display()) };
+                // A loose file, or a part of one, keeps its path; favorite_entry reads it back.
+                let id = match &e.url {
+                    Some(u) => format!("playlist\u{1f}{u}"),
+                    None if e.start > 0.0 || e.end.is_some() => format!("part\u{1f}{}\u{1f}{}\u{1f}{}", e.start, e.end.map(|x| x.to_string()).unwrap_or_default(), e.path.display()),
+                    None => format!("file\u{1f}{}", e.path.display()),
+                };
                 gamp_core::sources::Item { url: e.url.clone(), live: e.live, duration: e.duration, ..gamp_core::sources::Item::track(id, &e.title).by(&e.artist) }
             })
             .collect();
         if let (Some(b), false) = (&self.backend, items.is_empty()) {
             b.action("playlist".into(), "fav:add".into(), items);
         }
+    }
+
+    /// A loose file (or a CUE track, a chapter) that was favorited from the playlist.
+    pub(crate) fn favorite_entry(&self, i: &gamp_core::sources::Item) -> Option<Entry> {
+        if let Some(path) = i.id.strip_prefix("file\u{1f}") {
+            return Some(Entry::read(std::path::Path::new(path)));
+        }
+        let mut p = i.id.strip_prefix("part\u{1f}")?.splitn(3, '\u{1f}');
+        let (start, end, path) = (p.next()?.parse().ok()?, p.next()?.parse().ok(), p.next()?);
+        let e = self.listed_entry(playlist::Listed::Part { path: path.into(), start, end });
+        // The part's own name, not the whole file's.
+        Some(Entry { title: i.title.clone(), artist: i.artist.clone(), ..e })
     }
 
     fn clear_playlist(&mut self) {
@@ -2413,6 +2429,7 @@ impl App {
             Item::action("open:folder", "Play folder…"),
             Item::action("jump", "Jump to file…"),
             Item::action("info", "File info…"),
+            Item::action("fav:playing", "Add what's playing to Favorites"),
             Item::Separator,
             Item::action("win:main", "Main window").checked(true),
             Item::action("win:playlist", "Playlist editor").checked(self.main.playlist_open),
@@ -2783,7 +2800,8 @@ impl App {
             "lib:enqueue" => self.lib_button("enqueue"),
             "lib:artist" => self.lib_artist(),
             "lib:fav" => self.lib_button("action:fav:add"),
-            "pl:fav" => self.pl_favorite(),
+            "pl:fav" => self.favorite(&self.pl.selected.clone()),
+            "fav:playing" => self.favorite(&BTreeSet::from([self.playlist.current])),
             "pl:remove" => self.remove_selected(),
             "lib:unfav" => self.lib_button("action:fav:remove"),
             "misc:reread" => self.reread_selected(),
@@ -3701,6 +3719,18 @@ mod tests {
         app.lib_send(vec![fav], true);
         assert_eq!(app.playlist.entries[0].path, path);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_favorited_part_of_a_file_plays_only_that_part() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        let fav = gamp_core::sources::Item::track("part\u{1f}61.5\u{1f}120\u{1f}/music/album.flac", "Second song").by("Band");
+        let last = gamp_core::sources::Item::track("part\u{1f}120\u{1f}\u{1f}/music/album.flac", "Last song");
+        app.lib_send(vec![fav, last], true);
+        let e = &app.playlist.entries;
+        assert_eq!((e[0].path.to_str(), e[0].start, e[0].end, e[0].duration), (Some("/music/album.flac"), 61.5, Some(120.0), Some(58.5)));
+        assert_eq!((e[0].title.as_str(), e[0].artist.as_str()), ("Second song", "Band"));
+        assert_eq!((e[1].start, e[1].end), (120.0, None));
     }
 
     #[test]

@@ -118,6 +118,7 @@ pub async fn browse(sid: &str, node: &str) -> Result<Listing, ApiError> {
         "local" if node == "books" => Ok(Listing::of(local_items(Some(true)).await).hint("Audiobooks show here: .m4b files, and books in a folder named Audiobooks or tagged Audiobook.")),
         "local" => Ok(Listing::of(local_items(Some(false)).await).hint("Add folders in Settings › Music folders.")),
         "favorites" => crate::favorites::browse(node).await,
+        "radio" if node == "favorites" => Ok(crate::favorites::stations().await),
         "soundcloud" => {
             let (kind, arg) = node.split_once(':').unwrap_or((node, ""));
             // The profile's public lists, read like the web player.

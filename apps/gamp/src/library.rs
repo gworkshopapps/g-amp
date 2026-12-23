@@ -702,7 +702,7 @@ impl App {
             .filter(|i| i.info != gamp_core::soundcloud_web::PROTECTED)
             .flat_map(|i| {
                 // A loose file favorited from the playlist.
-                let Some(url) = i.url.clone() else { return i.id.strip_prefix("file\u{1f}").map(|p| Entry::read(std::path::Path::new(p))).into_iter().collect() };
+                let Some(url) = i.url.clone() else { return self.favorite_entry(&i).into_iter().collect() };
                 // An audiobook of this computer's library plays as a file: it opens in chapters.
                 let path = std::path::Path::new(&i.info);
                 if url.starts_with("/media/local/") && (books || gamp_core::catalog::is_book(path, "")) && path.is_file() {

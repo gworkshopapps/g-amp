@@ -2,6 +2,13 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- **Favorite what's playing:** press F, or right-click the player and choose "Add what's playing to Favorites". It works for anything: a file, a stream, a station, a podcast, a song from any source.
+- Favorites is one list now. Stations saved in Internet Radio's own Favorites move into it, and Internet Radio › Favorites shows its stations.
+- A favorited track of a CUE album, or a chapter, plays just that part instead of the whole file.
+- The same song isn't listed twice when you add it from the library and from the playlist.
+
 ## 0.3.43 (2026-12-22)
 
 - **Your server sign-ins stay.** In 0.3.36 to 0.3.42, turning on Discord or signing in to Last.fm or ListenBrainz could erase the sign-ins for your music servers (Plex, Synology and others), and adding a server could erase the Discord, Last.fm and ListenBrainz ones. They no longer touch each other. Sign-ins that were already erased can't be brought back: please enter those again.

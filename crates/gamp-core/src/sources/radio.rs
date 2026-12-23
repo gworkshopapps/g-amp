@@ -6,7 +6,6 @@ use serde_json::Value;
 
 use super::*;
 
-const FAVORITES: &str = "radio.json";
 /// The directory's servers; any of them will do.
 const SERVERS: &[&str] = &["https://de1.api.radio-browser.info", "https://fi1.api.radio-browser.info", "https://de2.api.radio-browser.info", "https://all.api.radio-browser.info"];
 
@@ -43,22 +42,11 @@ fn stations(v: &Value) -> Vec<Item> {
     arr(v).iter().filter_map(station).collect()
 }
 
-async fn favorites() -> Vec<Item> {
-    store::read_json::<Vec<Item>>(FAVORITES).await.unwrap_or_default()
-}
-
 pub async fn browse(node: &str) -> Result<Listing, ApiError> {
     let (kind, arg) = node.split_once(':').unwrap_or((node, ""));
     let arg = urlencoding::encode(arg);
     let q = "hidebroken=true&order=clickcount&reverse=true&limit=300";
     Ok(match kind {
-        "favorites" => {
-            let mut items = favorites().await;
-            for i in &mut items {
-                i.live = true;
-            }
-            return Ok(Listing::of(items).with("unfavorite", "Remove").hint("Select stations anywhere in Internet Radio and press Add to Favorites. You can also paste a stream address into Search."));
-        }
         "top" => Listing::of(stations(&directory(&format!("/json/stations/topclick/300?hidebroken=true")).await?)),
         "genres" => {
             let v = directory("/json/tags?order=stationcount&reverse=true&limit=150&hidebroken=true").await?;
@@ -140,25 +128,6 @@ pub async fn search(q: &str) -> Result<Listing, ApiError> {
         items = stations(&v);
     }
     Ok(Listing::of(items).with("fav:add", "Add to Favorites"))
-}
-
-pub async fn action(action: &str, items: Vec<Item>) -> Result<String, ApiError> {
-    let mut favs = favorites().await;
-    let n = items.len();
-    match action {
-        "favorite" => {
-            for mut i in items.into_iter().filter(|i| i.kind == "track") {
-                if !favs.iter().any(|f| f.id == i.id) {
-                    i.url = None;
-                    favs.push(i);
-                }
-            }
-        }
-        "unfavorite" => favs.retain(|f| !items.iter().any(|i| i.id == f.id)),
-        _ => return Err(not_found("That action")),
-    }
-    store::write_json(FAVORITES, &favs, false).await?;
-    Ok(if action == "favorite" { format!("Added {n} to Favorites") } else { format!("Removed {n}") })
 }
 
 #[cfg(test)]

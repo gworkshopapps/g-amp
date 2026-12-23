@@ -89,6 +89,7 @@ Gamp again, or click **Open Anyway** in System Settings › Privacy & Security.
 | L, Shift+L, J | Play a file, play a folder, jump to a track |
 | Alt+E, Alt+G, Alt+L, Alt+K | Playlist, equalizer, Media Library, G-Drop |
 | Alt+W, Alt+S, Alt+3 | Gather windows, Skin Museum, file info |
+| F | Add what's playing to Favorites |
 | Ctrl+A, Ctrl+D, Ctrl+T | Always on top, double size, time left |
 | Ctrl+=, Ctrl+-, Ctrl+0 | Bigger, smaller, normal size |
 

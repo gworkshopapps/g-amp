@@ -534,7 +534,7 @@ pub fn sign(sid: &str, id: &str) -> String {
     hex::encode(&h.finalize()[..16])
 }
 
-fn media_url(sid: &str, item: &Item) -> String {
+pub(crate) fn media_url(sid: &str, item: &Item) -> String {
     // A file name at the end helps the player guess the format.
     let name = item.id.split(['?', '#']).next().unwrap_or("");
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).filter(|e| is_audio(&format!("x.{e}")));
@@ -635,7 +635,6 @@ pub async fn action(sid: &str, action: &str, items: Vec<Item>) -> Result<Value, 
     }
     let acc = find(sid).await?;
     let message = match acc.kind {
-        Kind::Radio => radio::action(action, items).await?,
         Kind::Podcasts => podcasts::action(action, items).await?,
         _ => return Err(err(StatusCode::BAD_REQUEST, "Nothing to do here")),
     };

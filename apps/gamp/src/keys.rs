@@ -30,6 +30,7 @@ pub const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("open:folder", "Play folder…", "Files", "Shift+L"),
     ("jump", "Jump to file…", "Files", "J"),
     ("info", "File info…", "Files", "Alt+3"),
+    ("fav:playing", "Add what's playing to Favorites", "Files", "F"),
     ("help", "Help…", "Files", ""),
     ("update:check", "Check for updates…", "Files", ""),
     ("win:playlist", "Playlist editor", "Windows", "Alt+E"),
