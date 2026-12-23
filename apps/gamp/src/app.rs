@@ -464,9 +464,9 @@ impl App {
     /// per point times the size setting, rounded up to a whole number (a
     /// frame bigger than the window is shrunk to it, which stays sharp).
     /// Letters are drawn from their outlines at that size and lines land
-    /// on whole pixels. G-Drop draws its own pixels and stays at 1×.
+    /// on whole pixels. G-Drop in full screen has only its own pixels: 1×.
     fn frame_scale(&self, k: Kind) -> u32 {
-        if k == Kind::Vis {
+        if k == Kind::Vis && self.drop.fullscreen {
             return 1;
         }
         let sf = self.win(k).and_then(|w| w.window.as_ref()).map_or(1.0, |w| w.scale_factor());
@@ -2342,6 +2342,7 @@ impl App {
         match k {
             Kind::Library => self.lib_wheel(lines),
             Kind::Jump => self.jump_wheel(lines),
+            Kind::Vis if self.drop_wheel(lines) => {}
             Kind::Playlist => {
                 let top = self.pl.top as isize - (lines * 3.0).round() as isize;
                 self.pl.top = top.clamp(0, self.pl.max_top() as isize) as usize;
@@ -2791,6 +2792,7 @@ impl App {
             "exit" => self.quit = true,
             "misc:html" => self.html_playlist(),
             "list:file" => self.ask(Ask::PlaylistFile),
+            "drop:find" => self.drop_find(true),
             "drop:full" => self.drop_fullscreen(!self.drop.fullscreen),
             "drop:next" => self.drop_step(|e| e.next(false)),
             "drop:back" => self.drop_step(|e| e.back()),
@@ -2825,11 +2827,7 @@ impl App {
                 } else if let Some(z) = other.strip_prefix("size:").and_then(|z| z.parse().ok()) {
                     self.set_size(z);
                 } else if let Some(i) = other.strip_prefix("drop:preset:").and_then(|i| i.parse().ok()) {
-                    self.drop_step(|e| e.select(i, false));
-                    // One picked by name stays, now and after a restart.
-                    if self.drop.engine.auto {
-                        self.drop_cycle(false);
-                    }
+                    self.drop_pick(i);
                 } else if let Some(path) = other.strip_prefix("list:") {
                     self.open_files(vec![PathBuf::from(path)], true);
                 } else if let Some(path) = other.strip_prefix("eqf:") {
@@ -2886,6 +2884,9 @@ impl App {
         }
         // G-Drop's letters alone: ⌘H (hide) mustn't also pick a random preset.
         let plain = !(self.modifiers.control_key() || self.modifiers.super_key() || self.modifiers.alt_key());
+        if k == Kind::Vis && self.drop_find_key(key, text) {
+            return;
+        }
         if k == Kind::Vis && plain && self.drop_key(key) {
             return;
         }
@@ -3310,6 +3311,54 @@ mod tests {
         assert!(url.starts_with("https://github.com/gworkshopapps/g-amp/issues/new?labels=bug&title=CAN%27T%20PLAY"));
         assert!(url.contains(&format!("Gamp%20{}%20on%20", env!("CARGO_PKG_VERSION"))));
         assert!(url.contains("%26%20that") && !url.contains(' '));
+    }
+
+    #[test]
+    fn g_drop_finds_presets_by_name() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.data_dir = std::env::temp_dir().join(format!("gamp-find-{}", std::process::id()));
+        let press = |app: &mut App, k: NamedKey| app.key(Kind::Vis, &Key::Named(k), None);
+        let name = |app: &App| app.drop.engine.preset_name();
+        app.redraw(Kind::Vis);
+        // A click on the bar opens the whole list, by name.
+        app.cursor_moved(Kind::Vis, 60.0, 28.0, None);
+        app.press(Kind::Vis, None);
+        assert!(app.drop.finding);
+        assert_eq!(app.drop.matches.len(), gamp_vis::PRESETS.len());
+        // Letters are typed, not commands (H is random, R cycles, space is next).
+        let first = name(&app);
+        for c in "rain ne".chars() {
+            app.key(Kind::Vis, &Key::Character(c.to_string().into()), Some(&c.to_string()));
+        }
+        assert_eq!(name(&app), first);
+        let found: Vec<_> = app.drop.matches.iter().map(|&i| gamp_vis::PRESETS[i].name).collect();
+        assert_eq!(found, ["Neon Rain", "Rain Tunnel"]);
+        // Down tries the next at once; it stays, and Enter closes the list.
+        press(&mut app, NamedKey::ArrowDown);
+        assert_eq!(name(&app), found[1]);
+        assert!(!app.drop.engine.auto);
+        press(&mut app, NamedKey::Enter);
+        assert_eq!((name(&app), app.drop.finding), (found[1], false));
+        // Clicking a row shows it, and the wheel scrolls the list, not the volume.
+        app.key(Kind::Vis, &Key::Character("/".into()), Some("/"));
+        app.redraw(Kind::Vis);
+        let (volume, top) = (app.main.volume, app.drop.top);
+        app.cursor_moved(Kind::Vis, 60.0, 60.0, None);
+        app.wheel(Kind::Vis, if top > 0 { 1.0 } else { -1.0 });
+        assert_ne!(app.drop.top, top);
+        assert_eq!(app.main.volume, volume);
+        app.redraw(Kind::Vis);
+        app.press(Kind::Vis, None);
+        assert_eq!(name(&app), gamp_vis::PRESETS[app.drop.matches[app.drop.row.unwrap()]].name);
+        // Nothing found: Enter changes nothing. No search in full screen.
+        app.key(Kind::Vis, &Key::Character("q".into()), Some("qqq"));
+        let now = name(&app);
+        press(&mut app, NamedKey::Enter);
+        assert_eq!(name(&app), now);
+        app.drop_find(true);
+        app.drop_fullscreen(true);
+        assert!(!app.drop.finding);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
     #[test]

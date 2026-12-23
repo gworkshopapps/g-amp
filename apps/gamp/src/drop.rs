@@ -6,7 +6,8 @@ use std::time::Instant;
 use gamp_audio::analysis::Spectrum;
 use gamp_ui::Frame;
 use gamp_ui::menu::Item;
-use gamp_ui::library_window::gen_frame;
+use gamp_ui::jump_window::{self as jw, Row};
+use gamp_ui::library_window::{self as lw, Hot, gen_frame};
 use gamp_vis::GDrop;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::Fullscreen;
@@ -28,6 +29,16 @@ pub struct DropState {
     pub pressed_close: bool,
     /// Average time a frame takes to make and show, in ms.
     pub cost_ms: f32,
+    /// The search bar over the picture (not in full screen).
+    pub find: lw::Field,
+    /// Its list is open, beside the picture.
+    pub finding: bool,
+    /// Presets in the list (their numbers), in name order.
+    pub matches: Vec<usize>,
+    /// The row picked, and the first one showing.
+    pub row: Option<usize>,
+    pub top: usize,
+    pub hots: Vec<(Hot, lw::R)>,
 }
 
 impl Default for DropState {
@@ -45,13 +56,29 @@ impl Default for DropState {
             name_until: None,
             pressed_close: false,
             cost_ms: 0.0,
+            find: lw::Field::new("Search presets"),
+            finding: false,
+            matches: Vec::new(),
+            row: None,
+            top: 0,
+            hots: Vec::new(),
         }
     }
 }
 
-/// Where the picture goes inside the frame.
-fn inner(w: u32, h: u32, full: bool) -> (i32, i32, i32, i32) {
-    if full { (0, 0, w as i32, h as i32) } else { (11, 20, w as i32 - 19, h as i32 - 34) }
+const BAR: i32 = 16;
+const LIST: i32 = 132;
+
+/// Where the picture goes inside the frame: under the search bar, beside its list.
+fn inner(w: u32, h: u32, full: bool, finding: bool) -> lw::R {
+    let side = if finding { LIST + 1 } else { 0 };
+    if full { (0, 0, w as i32, h as i32) } else { (11 + side, 21 + BAR, w as i32 - 19 - side, h as i32 - 35 - BAR) }
+}
+
+/// Where the search bar's list goes.
+fn list(w: u32, h: u32) -> lw::R {
+    let (_, y, _, height) = inner(w, h, false, false);
+    (11, y, LIST, height)
 }
 
 impl App {
@@ -81,7 +108,7 @@ impl App {
     fn drop_redraw_inner(&mut self) {
         let Some(w) = self.wins.get_mut(&Kind::Vis) else { return };
         let d = &mut self.drop;
-        let (fw, fh) = if d.fullscreen { (w.frame.width.max(1), w.frame.height.max(1)) } else { (d.width, d.height) };
+        let (fw, fh) = if d.fullscreen { (w.frame.layout_size().0.max(1), w.frame.layout_size().1.max(1)) } else { (d.width, d.height) };
         if !d.fullscreen {
             w.frame.resize(fw, fh);
             gen_frame(&mut w.frame, &self.skin, fw as i32, fh as i32, "G Drop", d.focused);
@@ -89,10 +116,19 @@ impl App {
                 w.frame.sprite(&self.skin, "GEN_CLOSE_SELECTED", fw as i32 - 11, 3);
             }
             full_button(&mut w.frame, fw as i32 - 22, fw as i32 - 11);
+            let bar = (11, 20, fw as i32 - 19, BAR);
+            w.frame.fill(11, 20, fw as i32 - 19, fh as i32 - 34, gamp_ui::frame::argb(self.skin.playlist.normal_bg));
+            lw::field(&mut w.frame, &self.skin, bar, &d.find);
+            d.hots = vec![(Hot::Search, bar)];
+            if d.finding {
+                let now = d.engine.current();
+                let rows: Vec<Row> = d.matches.iter().map(|&i| Row { text: gamp_vis::PRESETS[i].name.into(), current: i == now }).collect();
+                jw::draw_list(&mut w.frame, &self.skin, list(fw, fh), &rows, d.row, d.top, &mut d.hots);
+            }
         }
         // Render at the screen's pixels (halved on big windows, which
         // the eye can't tell and the CPU can).
-        let rect = inner(fw, fh, d.fullscreen);
+        let rect = inner(fw, fh, d.fullscreen, d.finding);
         let (pw, _) = w.inner_px();
         let k = pw as f32 / fw.max(1) as f32;
         let (mut rw, mut rh) = ((rect.2 as f32 * k) as usize, (rect.3 as f32 * k) as usize);
@@ -118,7 +154,8 @@ impl App {
             gamp_ui::font::draw(&mut label, 6, eh as i32 - 8, name, 12.0, [255, 226, 120], ew as i32, true);
             px = label.pixels;
         }
-        w.present_with(Some((&px, ew, eh, rect)));
+        let s = w.frame.scale.max(1) as i32;
+        w.present_with(Some((&px, ew, eh, (rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s))));
     }
 
     fn drop_changed(&mut self) {
@@ -147,6 +184,11 @@ impl App {
             }
         }
         // Any edge resizes (the bottom-right grip too); the rest moves.
+        match self.drop_hot(x, y) {
+            Some(Hot::Search) => return self.drop_find(true),
+            Some(Hot::Row(r)) => return self.drop_row(r),
+            _ => {}
+        }
         const EDGE: i32 = 6;
         let grip = x >= w - 20 && y >= h - 20;
         let dir = (
@@ -160,10 +202,126 @@ impl App {
             }
             return;
         }
+        // A click on the picture is done with the search.
+        self.drop_find(false);
         if self.double_click(Kind::Vis, x, y) {
             return self.drop_fullscreen(true);
         }
         self.start_drag(Kind::Vis);
+    }
+
+    fn drop_hot(&self, x: i32, y: i32) -> Option<Hot> {
+        self.drop.hots.iter().rev().find(|(_, r)| lw::inside(*r, x, y)).map(|(h, _)| h.clone())
+    }
+
+    /// Opens the search bar's list (leaving full screen), or closes it.
+    pub fn drop_find(&mut self, on: bool) {
+        if on && self.drop.fullscreen {
+            self.drop_fullscreen(false);
+        }
+        if on != self.drop.finding {
+            self.drop.finding = on;
+            self.drop.find.focused = on;
+            self.drop.find.value.clear();
+            self.drop.find.caret = 0;
+            self.drop_filter();
+        }
+        self.mark(Kind::Vis);
+    }
+
+    /// The presets whose name has every typed word, in name order.
+    fn drop_filter(&mut self) {
+        let d = &mut self.drop;
+        let words: Vec<String> = d.find.value.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let name = |i: usize| gamp_vis::PRESETS[i].name.to_lowercase();
+        d.matches = (0..gamp_vis::PRESETS.len()).filter(|&i| words.iter().all(|w| name(i).contains(w.as_str()))).collect();
+        d.matches.sort_by_key(|&i| name(i));
+        let now = d.engine.current();
+        d.row = d.matches.iter().position(|&i| i == now).or((!d.matches.is_empty()).then_some(0));
+        d.top = 0;
+        self.drop_reveal();
+    }
+
+    fn drop_reveal(&mut self) {
+        let d = &mut self.drop;
+        if let Some(r) = d.row {
+            d.top = jw::reveal(d.top, r, jw::rows_in(list(d.width, d.height)), d.matches.len());
+        }
+        self.mark(Kind::Vis);
+    }
+
+    /// Shows the preset in row `r` at once; the list stays for the next one.
+    fn drop_row(&mut self, r: usize) {
+        let Some(&i) = self.drop.matches.get(r) else { return };
+        self.drop.row = Some(r);
+        self.drop_reveal();
+        self.drop_pick(i);
+    }
+
+    /// Keys while the search is open: typing filters, up and down try
+    /// presets, Enter takes the one picked, Escape closes.
+    pub fn drop_find_key(&mut self, key: &Key, text: Option<&str>) -> bool {
+        if !self.drop.finding {
+            // ("/" alone opens it.)
+            let open = !self.drop.fullscreen && matches!(key, Key::Character(c) if c.as_str() == "/");
+            if open {
+                self.drop_find(true);
+            }
+            return open;
+        }
+        let cmd = self.modifiers.control_key() || self.modifiers.super_key();
+        let page = jw::rows_in(list(self.drop.width, self.drop.height)) as isize;
+        let (at, last) = (self.drop.row.unwrap_or(0) as isize, self.drop.matches.len() as isize - 1);
+        let mut go = |d: isize| self.drop_row((at + d).clamp(0, last.max(0)) as usize);
+        match key {
+            Key::Named(NamedKey::ArrowDown) => go(1),
+            Key::Named(NamedKey::ArrowUp) => go(-1),
+            Key::Named(NamedKey::PageDown) => go(page),
+            Key::Named(NamedKey::PageUp) => go(-page),
+            Key::Named(NamedKey::Enter) => {
+                go(0);
+                self.drop_find(false);
+            }
+            Key::Named(NamedKey::Escape) => self.drop_find(false),
+            Key::Named(NamedKey::ArrowLeft) => self.drop.find.move_caret(-1),
+            Key::Named(NamedKey::ArrowRight) => self.drop.find.move_caret(1),
+            Key::Named(n @ (NamedKey::Backspace | NamedKey::Delete)) => {
+                if *n == NamedKey::Backspace { self.drop.find.backspace() } else { self.drop.find.delete() }
+                self.drop_filter();
+            }
+            _ => match text.filter(|t| !cmd && !t.chars().any(char::is_control)) {
+                Some(t) => {
+                    self.drop.find.insert(t);
+                    self.drop_filter();
+                }
+                // (⌘ keys and the like go on to their commands.)
+                None => return false,
+            },
+        }
+        self.mark(Kind::Vis);
+        true
+    }
+
+    /// Scrolls the search bar's list, when the pointer is on it.
+    pub fn drop_wheel(&mut self, lines: f64) -> bool {
+        let (x, y) = self.win(Kind::Vis).map(|w| w.cursor).unwrap_or_default();
+        let d = &mut self.drop;
+        let l = list(d.width, d.height);
+        if !d.finding || d.fullscreen || !lw::inside(l, x, y) {
+            return false;
+        }
+        let max = d.matches.len().saturating_sub(jw::rows_in(l));
+        d.top = (d.top as isize - (lines * 3.0).round() as isize).clamp(0, max as isize) as usize;
+        self.mark(Kind::Vis);
+        true
+    }
+
+    /// A preset picked by name stays, now and after a restart.
+    pub fn drop_pick(&mut self, i: usize) {
+        self.drop_step(|e| e.select(i, false));
+        if self.drop.engine.auto {
+            self.drop_cycle(false);
+        }
     }
 
     /// A preset change from the menu or keys; shows its name.
@@ -185,18 +343,19 @@ impl App {
 
     /// Right-click in G-Drop.
     pub fn drop_menu(&self) -> Vec<Item> {
-        let now = self.drop.engine.current();
-        let presets = gamp_vis::PRESETS.iter().enumerate().map(|(i, p)| Item::action(format!("drop:preset:{i}"), p.name).checked(i == now)).collect();
-        vec![
+        let mut items = vec![
             Item::action("drop:full", if self.drop.fullscreen { "Leave full screen (Esc)" } else { "Full screen (F)" }),
             Item::Separator,
             Item::action("drop:next", "Next preset (Space)"),
             Item::action("drop:back", "Previous preset (←)"),
             Item::action("drop:random", "Random preset (H)"),
-            Item::submenu("Presets", presets),
             Item::Separator,
             Item::action("drop:cycle", "Cycle presets (R)").checked(self.drop.engine.auto),
-        ]
+        ];
+        if !self.drop.fullscreen {
+            items.insert(5, Item::action("drop:find", "Search presets (/)"));
+        }
+        items
     }
 
     pub fn drop_release(&mut self) {
@@ -237,6 +396,9 @@ impl App {
     }
 
     pub fn drop_fullscreen(&mut self, on: bool) {
+        if on {
+            self.drop_find(false);
+        }
         self.drop.fullscreen = on;
         if let Some(w) = self.wins.get(&Kind::Vis).and_then(|w| w.window.clone()) {
             w.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));

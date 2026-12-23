@@ -2,6 +2,11 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- **G-Drop has a search bar:** click it (or press /) and type part of a name. The list opens beside the picture; up and down try presets as you go, Enter keeps one. It isn't there in full screen, and the long Presets menu is gone.
+- **24 new visualizers**, 72 in all: spirals, helixes, roses, turning polygons, fountains and rain.
+
 ## 0.3.44 (2026-12-23)
 
 - **Favorite what's playing:** press F, or right-click the player and choose "Add what's playing to Favorites". It works for anything: a file, a stream, a station, a podcast, a song from any source.

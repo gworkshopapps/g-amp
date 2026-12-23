@@ -725,6 +725,355 @@ pub static PRESETS: &[Preset] = &[
         },
         point: None,
     },
+    Preset {
+        name: "Nautilus",
+        frame: |f, p| {
+            p.zoom = 1.012;
+            p.rot = 0.01;
+            p.decay = 0.95;
+            p.wave_mode = 10;
+            p.wave_n = 4.0;
+            p.wave = hue(0.08 + 0.04 * (f.time * 0.2).sin());
+            p.wave_thick = true;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Black Hole",
+        frame: |f, p| {
+            p.zoom = 0.965;
+            p.rot = 0.05 + 0.02 * f.bass_att;
+            p.decay = 0.965;
+            p.tint = [0.96, 0.93, 1.0];
+            p.wave_mode = 10;
+            p.wave_n = 2.0;
+            p.wave = [0.75, 0.45, 1.0];
+            p.wave_scale = 1.5;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Candy Swirl",
+        frame: |f, p| {
+            p.zoom = 1.02;
+            p.rot = -0.025;
+            p.decay = 0.96;
+            p.wave_mode = 10;
+            p.wave_n = 7.0;
+            p.wave = hue(f.time * 0.12);
+            p.mirror = 1;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Whirlpool",
+        frame: |_, p| {
+            p.zoom = 0.99;
+            p.decay = 0.96;
+            p.tint = [0.9, 0.98, 1.0];
+            p.wave_mode = 10;
+            p.wave_n = 3.0;
+            p.wave = [0.2, 0.75, 1.0];
+            p.wave_thick = true;
+        },
+        point: Some(|f, _p, _x, _y, rad, _ang, pt| {
+            pt.rot = 0.07 * (1.0 - rad).max(0.0) * (0.6 + 0.4 * f.bass_att);
+        }),
+    },
+    Preset {
+        name: "Double Helix",
+        frame: |f, p| {
+            p.dx = 0.004;
+            p.decay = 0.9;
+            p.wave_mode = 11;
+            p.wave_n = 2.0;
+            p.wave_span = 0.5;
+            p.wave_hue = f.time * 0.04;
+            p.wave_alpha = 0.6;
+        },
+        point: None,
+    },
+    Preset {
+        name: "DNA Lab",
+        frame: |_, p| {
+            p.zoom = 1.01;
+            p.decay = 0.93;
+            p.tint = [0.85, 1.0, 0.95];
+            p.wave_mode = 11;
+            p.wave_n = 3.0;
+            p.wave = [0.2, 1.0, 0.7];
+            p.wave_alpha = 0.55;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Rope Bridge",
+        frame: |_, p| {
+            p.dy = 0.006;
+            p.warp = 1.2;
+            p.decay = 0.955;
+            p.wave_mode = 11;
+            p.wave_n = 1.0;
+            p.wave_span = 0.15;
+            p.wave_hue = 0.05;
+            p.wave_alpha = 0.4;
+            p.wave_y = 0.35;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Woven Light",
+        frame: |f, p| {
+            p.zoom = 1.015;
+            p.decay = 0.95;
+            p.wave_mode = 11;
+            p.wave_n = 4.0;
+            p.wave_span = 1.0;
+            p.wave_hue = f.time * 0.06;
+            p.wave_alpha = 0.35;
+            p.mirror = 2;
+            p.wave_y = 0.7;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Rose Window",
+        frame: |_, p| {
+            p.zoom = 1.01;
+            p.rot = 0.008;
+            p.decay = 0.955;
+            p.wave_mode = 12;
+            p.wave_n = 5.0;
+            p.wave = [1.0, 0.2, 0.4];
+            p.wave_alpha = 0.6;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Daisy Chain",
+        frame: |f, p| {
+            p.zoom = 0.98;
+            p.decay = 0.965;
+            p.wave_mode = 12;
+            p.wave_n = 8.0;
+            p.wave = hue(f.time * 0.07);
+            p.wave_scale = 1.2;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Clover",
+        frame: |f, p| {
+            p.zoom = 1.025;
+            p.rot = 0.02 * (f.time * 0.5).sin();
+            p.decay = 0.95;
+            p.tint = [0.9, 1.0, 0.85];
+            p.wave_mode = 12;
+            p.wave_n = 2.0;
+            p.wave = GREEN;
+            p.wave_thick = true;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Lotus",
+        frame: |f, p| {
+            p.zoom = 1.012;
+            p.warp = 0.4;
+            p.decay = 0.965;
+            p.tint = [1.0, 0.94, 0.99];
+            p.wave_mode = 12;
+            p.wave_n = 6.0;
+            p.wave = [1.0, 0.55, 0.85];
+            p.wave_alpha = 0.5;
+            p.shapes[0].on = true;
+            p.shapes[0].rad = 0.05 + 0.06 * f.bass_att;
+            p.shapes[0].color = AMBER;
+            p.shapes[0].alpha = 0.3;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Stained Glass",
+        frame: |f, p| {
+            p.zoom = 1.03;
+            p.rot = 0.01;
+            p.decay = 0.965;
+            p.wave_mode = 13;
+            p.wave_n = 6.0;
+            p.wave_span = 1.0;
+            p.wave_hue = f.time * 0.05;
+            p.wave_thick = true;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Triangle Trip",
+        frame: |f, p| {
+            p.zoom = 0.97;
+            p.rot = 0.015;
+            p.decay = 0.97;
+            p.wave_mode = 13;
+            p.wave_n = 3.0;
+            p.wave = hue(f.time * 0.09);
+            p.wave_alpha = 0.7;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Square Dance",
+        frame: |f, p| {
+            p.zoom = 1.0 + 0.05 * (f.bass - 0.7).max(0.0);
+            p.rot = 0.03 * (f.time * 0.6).sin();
+            p.decay = 0.95;
+            p.wave_mode = 13;
+            p.wave_n = 4.0;
+            p.wave_span = 0.25;
+            p.wave_hue = 0.55;
+            p.wave_thick = true;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Pentagram Dreams",
+        frame: |_, p| {
+            p.zoom = 1.018;
+            p.decay = 0.965;
+            p.tint = [1.0, 0.92, 0.88];
+            p.wave_mode = 13;
+            p.wave_n = 5.0;
+            p.wave = [1.0, 0.35, 0.2];
+            p.wave_scale = 1.4;
+        },
+        point: Some(|f, _p, _x, _y, rad, ang, pt| {
+            pt.zoom += 0.02 * (ang * 5.0 + f.time).cos() * rad;
+        }),
+    },
+    Preset {
+        name: "Fireworks",
+        frame: |f, p| {
+            p.zoom = 1.004;
+            p.dy = -0.002;
+            p.decay = 0.93;
+            p.wave_mode = 14;
+            p.wave_span = 1.0;
+            p.wave_hue = f.time * 0.1;
+            p.wave_y = 0.05;
+            p.wave_alpha = 1.0;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Golden Fountain",
+        frame: |_, p| {
+            p.dy = -0.003;
+            p.decay = 0.945;
+            p.tint = [1.0, 0.96, 0.85];
+            p.wave_mode = 14;
+            p.wave_span = 0.08;
+            p.wave_hue = 0.07;
+            p.wave_y = 0.05;
+            p.wave_alpha = 1.0;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Volcano",
+        frame: |f, p| {
+            p.dy = 0.006;
+            p.wrap = false;
+            p.warp = 1.5;
+            p.decay = 0.95;
+            p.tint = [1.0, 0.85, 0.6];
+            p.wave_mode = 14;
+            p.wave_span = 0.1;
+            p.wave_hue = 0.0;
+            p.wave_y = 0.1;
+            p.wave_alpha = 1.0;
+            p.shapes[0].on = true;
+            p.shapes[0].y = 0.0;
+            p.shapes[0].rad = 0.15 + 0.12 * f.bass;
+            p.shapes[0].color = [1.0, 0.3, 0.05];
+            p.shapes[0].alpha = 0.3;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Fireflies",
+        frame: |_, p| {
+            p.zoom = 1.002;
+            p.warp = 2.0;
+            p.warp_speed = 0.5;
+            p.decay = 0.965;
+            p.tint = [0.95, 1.0, 0.8];
+            p.wave_mode = 14;
+            p.wave_span = 0.12;
+            p.wave_hue = 0.15;
+            p.wave_y = 0.3;
+            p.wave_alpha = 0.8;
+            p.mirror = 1;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Digital Rain",
+        frame: |_, p| {
+            p.dy = -0.003;
+            p.warp = 0.0;
+            p.decay = 0.93;
+            p.tint = [0.7, 1.0, 0.75];
+            p.wave_mode = 15;
+            p.wave = [0.1, 1.0, 0.3];
+            p.wave_alpha = 0.9;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Neon Rain",
+        frame: |f, p| {
+            p.dy = -0.004;
+            p.warp = 0.3;
+            p.decay = 0.945;
+            p.wave_mode = 15;
+            p.wave_span = 0.4;
+            p.wave_hue = 0.55 + 0.1 * (f.time * 0.1).sin();
+            p.wave_alpha = 0.9;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Rain Tunnel",
+        frame: |f, p| {
+            p.zoom = 1.035;
+            p.rot = 0.01 * (f.time * 0.3).sin();
+            p.decay = 0.955;
+            p.wave_mode = 15;
+            p.wave_span = 1.0;
+            p.wave_hue = f.time * 0.05;
+            p.wave_alpha = 0.6;
+            p.mirror = 2;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Meteor Shower",
+        frame: |f, p| {
+            p.dx = -0.008;
+            p.dy = -0.006;
+            p.warp = 0.2;
+            p.decay = 0.95;
+            p.tint = [0.92, 0.95, 1.0];
+            p.wave_mode = 15;
+            p.wave_span = 0.15;
+            p.wave_hue = 0.55;
+            p.wave_alpha = 0.7;
+            p.shapes[0].on = f.beat;
+            p.shapes[0].rad = 0.5;
+            p.shapes[0].color = [0.3, 0.4, 0.9];
+            p.shapes[0].alpha = 0.25;
+        },
+        point: None,
+    },
 ];
 
 #[allow(dead_code)]

@@ -95,8 +95,9 @@ Gamp again, or click **Open Anyway** in System Settings › Privacy & Security.
 
 On a Mac, Ctrl is ⌘ and Alt is ⌥. Options › Keyboard shortcuts… changes any of
 them. In the playlist, Up and Down move the selection, Enter plays it, Delete
-removes it and Ctrl+A selects all. In G-Drop, Space or Right is the next preset, Left the
-one before, H a random one, R turns cycling on and off, and F or Enter is full screen.
+removes it and Ctrl+A selects all. In G-Drop, / searches the presets, Space or Right
+is the next one, Left the one before, H a random one, R turns cycling on and off, and F
+or Enter is full screen.
 
 Right-click › Help… opens the full manual in your language.
 

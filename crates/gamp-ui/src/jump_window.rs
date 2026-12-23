@@ -42,7 +42,7 @@ pub fn list_rect() -> R {
 
 impl View {
     pub fn visible_rows(&self) -> usize {
-        ((list_rect().3 - 4) / ROW).max(1) as usize
+        rows_in(list_rect())
     }
 
     pub fn max_top(&self) -> usize {
@@ -51,14 +51,46 @@ impl View {
 
     /// Scrolls so `row` is visible.
     pub fn reveal(&mut self, row: usize) {
-        let rows = self.visible_rows();
-        if row < self.top {
-            self.top = row;
-        } else if row >= self.top + rows {
-            self.top = row + 1 - rows;
-        }
-        self.top = self.top.min(self.max_top());
+        self.top = reveal(self.top, row, self.visible_rows(), self.rows.len());
     }
+}
+
+/// How many rows a list this big shows.
+pub fn rows_in(l: R) -> usize {
+    ((l.3 - 4) / ROW).max(1) as usize
+}
+
+/// Rows from `top` on in `l`, with a scroll indicator when there are more.
+pub fn draw_list(frame: &mut Frame, skin: &Skin, l: R, rows: &[Row], selected: Option<usize>, top: usize, hots: &mut Vec<(Hot, R)>) {
+    let st = &skin.playlist;
+    let shown = rows_in(l);
+    frame.fill(l.0, l.1, l.2, l.3, argb(st.normal_bg));
+    let usable = l.2 - 10;
+    for (n, i) in (top..rows.len()).take(shown).enumerate() {
+        let row = &rows[i];
+        let y = l.1 + 2 + n as i32 * ROW;
+        let r = (l.0, y, usable, ROW);
+        let sel = selected == Some(i);
+        if sel {
+            frame.fill(r.0, r.1, r.2, r.3, argb(st.selected_bg));
+        }
+        let col = if sel || row.current { st.current } else { st.normal };
+        let text = font::ellipsize(&row.text, PX, usable - 8, false);
+        font::draw(frame, r.0 + 4, y + 11, &text, PX, col, usable - 8, false);
+        hots.push((Hot::Row(i), r));
+    }
+    if rows.len() > shown {
+        // A thin scroll indicator.
+        let th = (l.3 * shown as i32 / rows.len() as i32).max(12);
+        let ty = l.1 + ((l.3 - th) as f32 * top as f32 / (rows.len() - shown) as f32) as i32;
+        frame.fill(l.0 + l.2 - 6, ty, 3, th, argb(mix(st.normal, st.normal_bg, 0.5)));
+    }
+}
+
+/// `top`, moved so that `row` shows.
+pub fn reveal(top: usize, row: usize, shown: usize, rows: usize) -> usize {
+    let top = if row < top { row } else if row >= top + shown { row + 1 - shown } else { top };
+    top.min(rows.saturating_sub(shown))
 }
 
 pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
@@ -87,28 +119,7 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
 
     // The matches.
     let l = list_rect();
-    frame.fill(l.0, l.1, l.2, l.3, argb(st.normal_bg));
-    let usable = l.2 - 10;
-    for (n, i) in (v.top..v.rows.len()).take(v.visible_rows()).enumerate() {
-        let row = &v.rows[i];
-        let y = l.1 + 2 + n as i32 * ROW;
-        let r = (l.0, y, usable, ROW);
-        let sel = v.selected == Some(i);
-        if sel {
-            frame.fill(r.0, r.1, r.2, r.3, argb(st.selected_bg));
-        }
-        let col = if sel || row.current { st.current } else { st.normal };
-        let text = font::ellipsize(&row.text, PX, usable - 8, false);
-        font::draw(frame, r.0 + 4, y + 11, &text, PX, col, usable - 8, false);
-        hots.push((Hot::Row(i), r));
-    }
-    if v.rows.len() > v.visible_rows() {
-        // A thin scroll indicator.
-        let total = v.rows.len() as i32;
-        let th = (l.3 * v.visible_rows() as i32 / total).max(12);
-        let ty = l.1 + ((l.3 - th) as f32 * v.top as f32 / v.max_top().max(1) as f32) as i32;
-        frame.fill(l.0 + l.2 - 6, ty, 3, th, argb(mix(st.normal, st.normal_bg, 0.5)));
-    }
+    draw_list(frame, skin, l, &v.rows, v.selected, v.top, &mut hots);
 
     // Status and buttons.
     let by = l.1 + l.3 + 4;

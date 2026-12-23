@@ -274,7 +274,7 @@ pub(crate) fn button_w(label: &str) -> i32 {
     font::measure(tr(label), PX, false) + 16
 }
 
-pub(crate) fn field(frame: &mut Frame, skin: &Skin, r: R, f: &Field) {
+pub fn field(frame: &mut Frame, skin: &Skin, r: R, f: &Field) {
     let st = &skin.playlist;
     frame.fill(r.0, r.1, r.2, r.3, argb(st.normal_bg));
     let edge = argb(mix(st.normal, st.normal_bg, 0.6));

@@ -112,6 +112,8 @@ pub struct Params {
     /// colour wheel, starting at `wave_hue`, instead of using `wave`.
     pub wave_span: f32,
     pub wave_hue: f32,
+    /// Turns of the spiral and helix, petals of the rose, sides of the polygon (modes 10 to 13).
+    pub wave_n: f32,
     /// Outer border drawn each frame: size (0..0.1) and colour.
     pub border: f32,
     pub border_color: [f32; 3],
@@ -150,6 +152,7 @@ impl Default for Params {
             wave_thick: false,
             wave_span: 0.0,
             wave_hue: 0.0,
+            wave_n: 5.0,
             border: 0.0,
             border_color: [0.0; 3],
             gamma: 1.0,
@@ -574,6 +577,88 @@ impl GDrop {
                 }
                 Vec::new()
             }
+            // A spiral, turning, that the waveform shakes.
+            10 => (0..=n * 2)
+                .map(|i| {
+                    let k = i as f32 / (n * 2) as f32;
+                    let ang = k * std::f32::consts::TAU * p.wave_n + self.time * 0.3;
+                    let r = h * (0.46 * k + 0.05 * samp(i % n));
+                    (cx + r * ang.cos(), cy + r * ang.sin())
+                })
+                .collect(),
+            // A double helix with rungs, coloured along its length.
+            11 => {
+                let mut last = None;
+                for i in 0..=n {
+                    let k = i as f32 / n as f32;
+                    let y = (k * std::f32::consts::TAU * p.wave_n + self.time * 2.0).sin() * h * 0.2 + samp(i % n) * h * 0.06;
+                    let (x, ya, yb, col) = (k * w, cy + y, cy - y, shade(i, n));
+                    if let Some((lx, la, lb)) = last {
+                        self.line(lx, la, x, ya, col, a, true);
+                        self.line(lx, lb, x, yb, col, a, true);
+                    }
+                    if i % 5 == 0 {
+                        self.line(x, ya, x, yb, col, a * 0.35, false);
+                    }
+                    last = Some((x, ya, yb));
+                }
+                Vec::new()
+            }
+            // A rose: petals that swell with the waveform.
+            12 => (0..=360)
+                .map(|i| {
+                    let ang = i as f32 / 360.0 * std::f32::consts::TAU;
+                    let r = h * (0.38 * (p.wave_n * ang).cos() + 0.06 * samp(i % n));
+                    let turn = ang + self.time * 0.2;
+                    (cx + r * turn.cos(), cy + r * turn.sin())
+                })
+                .collect(),
+            // Two nested polygons, turning against each other.
+            13 => {
+                let sides = p.wave_n.round().max(3.0);
+                let sector = std::f32::consts::TAU / sides;
+                for (size, turn) in [(0.4, 0.4f32), (0.22, -0.6)] {
+                    let at = |i: usize| {
+                        let ang = i as f32 / n as f32 * std::f32::consts::TAU;
+                        let edge = (sector / 2.0).cos() / (ang.rem_euclid(sector) - sector / 2.0).cos();
+                        let (s, co) = (ang + self.time * turn).sin_cos();
+                        let r = h * (size * edge + 0.06 * samp(i % n));
+                        (cx + r * co, cy + r * s)
+                    };
+                    let pts: Vec<_> = (0..=n).map(at).collect();
+                    for (i, q) in pts.windows(2).enumerate() {
+                        self.line(q[0].0, q[0].1, q[1].0, q[1].1, shade(i, n), a, p.wave_thick);
+                    }
+                }
+                Vec::new()
+            }
+            // A fountain: sparks thrown up as high as their band is loud.
+            14 => {
+                let sparks = 72usize;
+                for s in 0..sparks {
+                    let t = self.time * 0.55 + noise(s as f32, 0.0);
+                    let (life, go) = (t.fract(), t.floor());
+                    let up = h * (1.25 + 0.5 * noise(s as f32, go + 1.0) + band(s % 16, 16).min(1.0) * 0.6);
+                    let x = cx + (noise(s as f32, go + 2.0) - 0.5) * w * 0.9 * life;
+                    let y = cy - up * life + h * 1.2 * life * life;
+                    let (col, fade) = (shade(s, sparks), a * (1.0 - life));
+                    self.line(x, y, x + 1.0, y, col, fade, true);
+                }
+                Vec::new()
+            }
+            // Rain: streaks as long as their band is loud.
+            15 => {
+                let drops = 56usize;
+                for d in 0..drops {
+                    let t = self.time * (0.2 + 0.4 * noise(d as f32, 0.0)) + noise(d as f32, 1.0);
+                    let x = ((d as f32 + noise(d as f32, t.floor() + 2.0)) / drops as f32 * w).floor();
+                    let len = h * (0.05 + band(d % 28, 28).min(1.0) * 0.3);
+                    let y = t.fract() * (h + len);
+                    self.line(x, y - len, x, y, shade(d, drops), a * 0.5, false);
+                    self.line(x, y - 2.0, x, y, [1.0; 3], a, false);
+                }
+                Vec::new()
+            }
             // Two mirrored scopes (a butterfly).
             _ => {
                 let one: Vec<(f32, f32)> = (0..n).map(|i| (i as f32 / (n - 1) as f32 * w, cy + samp(i).abs() * h * 0.35)).collect();
@@ -666,6 +751,11 @@ impl GDrop {
     }
 }
 
+/// The same "random" number (0..1) every time for the same two.
+fn noise(a: f32, b: f32) -> f32 {
+    ((a * 12.9898 + b * 78.233).sin() * 43758.547).rem_euclid(1.0)
+}
+
 /// A colour off the wheel (0..1 goes once round).
 pub(crate) fn hue(h: f32) -> [f32; 3] {
     let h = h.rem_euclid(1.0) * 6.0;
@@ -733,6 +823,12 @@ mod tests {
             assert!(lit > 96 * 72 / 50, "preset {} ({}) is too dark: {lit}", i, p.name);
             assert!(g.out.iter().all(|p| p >> 24 == 0xFF));
         }
+    }
+
+    #[test]
+    fn names_are_different() {
+        let names: std::collections::HashSet<_> = PRESETS.iter().map(|p| p.name).collect();
+        assert_eq!(names.len(), PRESETS.len());
     }
 
     #[test]
