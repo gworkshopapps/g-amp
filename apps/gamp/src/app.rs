@@ -2826,6 +2826,10 @@ impl App {
                     self.set_size(z);
                 } else if let Some(i) = other.strip_prefix("drop:preset:").and_then(|i| i.parse().ok()) {
                     self.drop_step(|e| e.select(i, false));
+                    // One picked by name stays, now and after a restart.
+                    if self.drop.engine.auto {
+                        self.drop_cycle(false);
+                    }
                 } else if let Some(path) = other.strip_prefix("list:") {
                     self.open_files(vec![PathBuf::from(path)], true);
                 } else if let Some(path) = other.strip_prefix("eqf:") {
@@ -3408,9 +3412,10 @@ mod tests {
         assert_eq!((app.drop.width, app.drop.height), (w0 + 50, h0));
         assert_eq!(app.win(Kind::Vis).unwrap().pos.0, 450);
         // Stay on one preset, and still after a restart.
+        assert!(app.drop.engine.auto);
         app.menu_action("drop:preset:5", None);
         assert_eq!(app.drop.engine.current(), 5);
-        app.menu_action("drop:cycle", None);
+        assert!(app.last_save.elapsed().as_secs() > 10, "it's saved at the next tick");
         assert!(!app.drop.engine.auto);
         app.save_session();
         let mut again = App::new(OutputKind::Null, None).unwrap();

@@ -2,12 +2,13 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.44 (2026-12-23)
 
 - **Favorite what's playing:** press F, or right-click the player and choose "Add what's playing to Favorites". It works for anything: a file, a stream, a station, a podcast, a song from any source.
 - Favorites is one list now. Stations saved in Internet Radio's own Favorites move into it, and Internet Radio › Favorites shows its stations.
 - A favorited track of a CUE album, or a chapter, plays just that part instead of the whole file.
 - The same song isn't listed twice when you add it from the library and from the playlist.
+- G-Drop: a visualizer you pick from the Presets list stays, also after a restart. Before, Cycle presets stayed on and soon changed it. To cycle again, press R in G-Drop.
 
 ## 0.3.43 (2026-12-22)
 

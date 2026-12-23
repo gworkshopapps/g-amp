@@ -123,6 +123,7 @@ impl App {
 
     fn drop_changed(&mut self) {
         self.drop.name_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+        self.save_soon();
         self.mark(Kind::Vis);
     }
 
@@ -171,8 +172,14 @@ impl App {
         self.drop_changed();
     }
 
+    /// Keeps a choice at once, not at the next ten-second save.
+    fn save_soon(&mut self) {
+        self.last_save = Instant::now().checked_sub(std::time::Duration::from_secs(11)).unwrap_or(self.last_save);
+    }
+
     pub fn drop_cycle(&mut self, on: bool) {
         self.drop.engine.auto = on;
+        self.save_soon();
         self.say(if on { "G-DROP: CYCLES PRESETS" } else { "G-DROP: STAYS ON THIS PRESET" });
     }
 
