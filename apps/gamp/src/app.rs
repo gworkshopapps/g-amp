@@ -1672,6 +1672,12 @@ impl App {
 
     // ---- pointer --------------------------------------------------------
 
+    pub fn find_pointer(&mut self, k: Kind) {
+        if let Some(w) = self.win_mut(k) {
+            w.find_pointer();
+        }
+    }
+
     pub fn cursor_moved(&mut self, k: Kind, x: f64, y: f64, el: Option<&ActiveEventLoop>) {
         if let Some(w) = self.win_mut(k) {
             w.set_cursor(x, y);

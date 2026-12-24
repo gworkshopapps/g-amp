@@ -473,6 +473,9 @@ impl App {
         } else if cfg!(windows) {
             let mut shell = std::process::Command::new("powershell");
             shell.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", WINDOWS]);
+            // No console window, which "Hidden" alone still flashes up.
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut shell, 0x0800_0000);
             std::env::current_exe().and_then(|exe| finish(shell, file, &exe)).map(|_| ()).map_err(|e| e.to_string())
         } else if let Some(image) = std::env::var_os("APPIMAGE").filter(|_| file.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage"))) {
             finish(sh(APPIMAGE), file, Path::new(&image)).map(|_| ()).map_err(|e| e.to_string())

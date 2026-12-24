@@ -140,12 +140,15 @@ impl ApplicationHandler<UserEvent> for Shell {
             WindowEvent::Occluded(o) => app.occluded(k, o),
             WindowEvent::ModifiersChanged(m) => app.modifiers = m.state(),
             WindowEvent::CursorMoved { position, .. } => app.cursor_moved(k, position.x, position.y, Some(el)),
-            WindowEvent::MouseInput { state, button, .. } => match (button, state) {
-                (MouseButton::Left, ElementState::Pressed) => app.press(k, Some(el)),
-                (MouseButton::Left, ElementState::Released) => app.release(k, Some(el)),
-                (MouseButton::Right, ElementState::Pressed) if !matches!(k, Kind::Menu(_)) => app.context_menu(k, Some(el)),
-                _ => {}
-            },
+            WindowEvent::MouseInput { state, button, .. } => {
+                app.find_pointer(k);
+                match (button, state) {
+                    (MouseButton::Left, ElementState::Pressed) => app.press(k, Some(el)),
+                    (MouseButton::Left, ElementState::Released) => app.release(k, Some(el)),
+                    (MouseButton::Right, ElementState::Pressed) if !matches!(k, Kind::Menu(_)) => app.context_menu(k, Some(el)),
+                    _ => {}
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y as f64,

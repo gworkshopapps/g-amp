@@ -308,6 +308,24 @@ impl Win {
         self.cursor = ((x * lw as f64 / ww) as i32, (y * lh as f64 / wh) as i32);
     }
 
+    /// Windows doesn't say where the pointer is until it moves: a window that
+    /// opened under a resting one (after an update, say) has to ask.
+    pub fn find_pointer(&mut self) {
+        #[cfg(windows)]
+        if self.local == (0.0, 0.0) {
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn GetCursorPos(point: *mut [i32; 2]) -> i32;
+            }
+            let mut p = [0i32; 2];
+            let Some(Ok(at)) = self.window.as_ref().map(|w| w.inner_position()) else { return };
+            // SAFETY: a POINT is two i32s, and `p` outlives the call.
+            if unsafe { GetCursorPos(&mut p) } != 0 {
+                self.set_cursor((p[0] - at.x) as f64, (p[1] - at.y) as f64);
+            }
+        }
+    }
+
     /// Pointer position on the screen, desktop units.
     pub fn global_cursor(&self) -> (f64, f64) {
         // On X11, ask the server where the pointer is. Working it out from
