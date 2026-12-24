@@ -452,6 +452,18 @@ SectionEnd
       IfSilent kill 0
       ${IfThen} $PassiveMode != 1 ${|} MessageBox MB_OKCANCEL "$(appRunningOkKill)" IDOK kill IDCANCEL cancel ${|}
       kill:
+        ; Asked to close first, as by its close button, so it saves; ended only
+        ; if it is still there after five seconds.
+        nsExec::Exec '"$SYSDIR\taskkill.exe" /IM "${MAINBINARYNAME}.exe"'
+        Pop $R0
+        ${For} $R1 1 20
+          Sleep 250
+          nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+          Pop $R0
+          ${If} $R0 <> 0
+            Goto app_check_done
+          ${EndIf}
+        ${Next}
         nsis_tauri_utils::KillProcess "${MAINBINARYNAME}.exe"
         Pop $R0
         Sleep 500
