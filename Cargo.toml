@@ -13,3 +13,8 @@ repository = "https://github.com/gworkshopapps/g-amp"
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# cpal 0.18.2 with one change (look for PATCH in src/host/wasapi): on Windows,
+# the sound came back only once after the sound service restarted.
+[patch.crates-io]
+cpal = { git = "https://github.com/gworkshopapps/phosphor", rev = "5cbfe61ff101c5459e5be63062d721a30a483413" }

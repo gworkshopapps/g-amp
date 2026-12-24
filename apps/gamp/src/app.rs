@@ -202,6 +202,8 @@ pub struct App {
     /// The saved session, waiting for the windows to exist.
     pub(crate) session: Option<crate::session::Session>,
     pub(crate) last_save: Instant,
+    /// Something may have changed: saved at this time.
+    pub(crate) save_due: Option<Instant>,
     /// The last click or key: the display keeps up for a while after it,
     /// for what it started and hasn't shown yet (Play, from stopped).
     pub(crate) stirred: Instant,
@@ -331,6 +333,7 @@ impl App {
             lib_open_at_start: false,
             session: None,
             last_save: Instant::now(),
+            save_due: None,
             stirred: Instant::now(),
             menu_opened: Instant::now(),
             last_error: None,
@@ -1667,7 +1670,7 @@ impl App {
     }
 
     pub fn busy(&self) -> bool {
-        self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some()
+        self.save_due.is_some() || self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some()
     }
 
     // ---- pointer --------------------------------------------------------
@@ -3625,6 +3628,26 @@ mod tests {
         assert_eq!(app.ids.len(), before);
         app.menu_action("opt:stopafter", None);
         assert!(!app.stop_after);
+    }
+
+    #[test]
+    fn a_change_is_saved_a_second_later_also_when_nothing_plays() {
+        let data = std::env::temp_dir().join(format!("gamp-soon-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.data_dir = data.clone();
+        app.stirred = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        app.remote("volume", &serde_json::json!({ "level": 33 }), false).unwrap();
+        app.changed();
+        assert!(app.busy(), "it stays awake to save");
+        app.save_tick();
+        assert!(!data.join("session.json").exists());
+        std::thread::sleep(Duration::from_millis(1050));
+        app.save_tick();
+        let s: crate::session::Session = serde_json::from_slice(&std::fs::read(data.join("session.json")).unwrap()).unwrap();
+        assert!((s.volume - 0.33).abs() < 0.01, "{}", s.volume);
+        assert!(app.save_due.is_none());
+        std::fs::remove_dir_all(&data).ok();
     }
 
     #[test]

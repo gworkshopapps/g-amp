@@ -54,6 +54,9 @@ struct Shell {
 
 impl ApplicationHandler<UserEvent> for Shell {
     fn user_event(&mut self, _el: &ActiveEventLoop, event: UserEvent) {
+        if !matches!(event, UserEvent::Wake) {
+            self.app.changed();
+        }
         match event {
             // A sign-in finished in the browser: come forward, refresh.
             UserEvent::Focus => {
@@ -120,6 +123,9 @@ impl ApplicationHandler<UserEvent> for Shell {
         }
         if matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. }) {
             app.stirred = Instant::now();
+        }
+        if matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::DroppedFile(_) | WindowEvent::Moved(_)) {
+            app.changed();
         }
         match event {
             WindowEvent::CloseRequested => {
@@ -199,11 +205,7 @@ impl ApplicationHandler<UserEvent> for Shell {
             app.save_session();
             el.exit();
         }
-        // Often enough that a force quit or a crash loses only a moment.
-        if app.last_save.elapsed() > std::time::Duration::from_secs(10) {
-            app.last_save = Instant::now();
-            app.save_session();
-        }
+        app.save_tick();
         // Wake often only while something moves; idle is idle.
         el.set_control_flow(if app.busy() { ControlFlow::WaitUntil(if drop { self.next_tick.min(self.next_drop) } else { self.next_tick }) } else { ControlFlow::Wait });
     }

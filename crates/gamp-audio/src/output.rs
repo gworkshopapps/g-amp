@@ -308,6 +308,7 @@ pub fn start(kind: OutputKind, shared: Arc<Shared>, ring: rtrb::Consumer<f32>, a
 fn keep_open(mut out: Opened, tap: &Arc<Mutex<Tap>>, shared: &Shared) -> ! {
     let (mut on, mut active) = (true, Instant::now());
     let mut tried: Option<Instant> = None;
+    let mut told = false; // each loss is logged once
     loop {
         std::thread::park_timeout(Duration::from_millis(50));
         // A flush (stop, seek, new track) needs the output to take it.
@@ -324,14 +325,15 @@ fn keep_open(mut out: Opened, tap: &Arc<Mutex<Tap>>, shared: &Shared) -> ! {
             match open(tap, Some(out.rate)) {
                 Ok(new) => {
                     log::info!("audio output: opened again");
+                    told = false;
                     // The old one goes only now that the new one plays.
                     out = new;
                     on = true;
                     shared.silent.store(false, Ordering::Relaxed);
                 }
                 Err(e) => {
-                    if tried.is_none() {
-                        log::warn!("audio output: couldn't open it again yet: {e}");
+                    if !std::mem::replace(&mut told, true) {
+                        log::warn!("audio output: couldn't open it again yet: {e:#}");
                     }
                     shared.silent.store(true, Ordering::Relaxed);
                     // The old one stays; on a Mac it can carry on by itself

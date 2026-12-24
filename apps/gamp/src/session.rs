@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +97,22 @@ fn name(k: Kind) -> &'static str {
 const FILE: &str = "session.json";
 
 impl App {
+    /// Something was clicked, typed or asked: saved a second later, together
+    /// with whatever follows within that second.
+    pub fn changed(&mut self) {
+        self.save_due.get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+    }
+
+    /// Saves soon after a change, and every ten seconds for the place in the
+    /// song: a force quit or a crash loses only a moment.
+    pub fn save_tick(&mut self) {
+        if self.save_due.is_some_and(|t| Instant::now() >= t) || self.last_save.elapsed() > Duration::from_secs(10) {
+            self.save_due = None;
+            self.last_save = Instant::now();
+            self.save_session();
+        }
+    }
+
     pub fn save_session(&self) {
         let mut windows = HashMap::new();
         for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis] {
