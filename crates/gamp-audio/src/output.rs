@@ -18,7 +18,10 @@ pub struct Shared {
     pub flush: AtomicBool,
     /// Frames taken from the ring (played or flushed).
     pub frames_read: AtomicU64,
+    /// Times the sound wasn't ready when the device wanted it.
     pub underruns: AtomicU64,
+    /// There is no device to play on (yet).
+    pub silent: AtomicBool,
     pub rate: AtomicU32,
     /// New EQ settings for the output to take up.
     pub eq: std::sync::Mutex<Option<crate::EqSettings>>,
@@ -35,6 +38,7 @@ impl Shared {
             flush: AtomicBool::new(false),
             frames_read: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
+            silent: AtomicBool::new(false),
             rate: AtomicU32::new(48000),
             eq: std::sync::Mutex::new(None),
             crossfade_ms: AtomicU32::new(0),
@@ -71,6 +75,8 @@ struct Tap {
     analysis: rtrb::Producer<f32>,
     limiter: Limiter,
     eq: crate::eq::Equalizer,
+    /// The music ran out; a dropout if it goes on (at its end it doesn't).
+    gap: bool,
 }
 
 /// Eases loud peaks down instead of cutting them off flat (which is what
@@ -124,6 +130,7 @@ impl Tap {
             }
             s.frames_read.fetch_add((n / 2) as u64, Ordering::AcqRel);
             s.flush.store(false, Ordering::Release);
+            self.gap = false;
         }
         // Never waits: a change held up now is taken on the next callback.
         if let Some(eq) = s.eq.try_lock().ok().and_then(|mut e| e.take()) {
@@ -166,7 +173,7 @@ impl Tap {
         }
         if played > 0 {
             s.frames_read.fetch_add(played, Ordering::AcqRel);
-            if starved {
+            if std::mem::replace(&mut self.gap, starved) {
                 s.underruns.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -218,9 +225,10 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
         }
     }
     let lost = Arc::new(AtomicBool::new(false));
+    let shared = tap.lock().unwrap().shared.clone();
     macro_rules! build {
         ($t:ty) => {{
-            let (tap, lost) = (tap.clone(), lost.clone());
+            let (tap, lost, shared) = (tap.clone(), lost.clone(), shared.clone());
             device.build_output_stream(
                 stream_config,
                 // Only ever held up while one stream takes over from another.
@@ -230,6 +238,9 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
                 },
                 move |e| {
                     log::warn!("audio output: {e}");
+                    if e.kind() == cpal::ErrorKind::Xrun {
+                        shared.underruns.fetch_add(1, Ordering::Relaxed);
+                    }
                     if is_lost(e.kind()) {
                         lost.store(true, Ordering::Release);
                     }
@@ -253,7 +264,7 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
 /// Starts the output; returns its sample rate. The stream lives on its
 /// own thread for the life of the program.
 pub fn start(kind: OutputKind, shared: Arc<Shared>, ring: rtrb::Consumer<f32>, analysis: rtrb::Producer<f32>) -> anyhow::Result<u32> {
-    let tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()) };
+    let tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()), gap: false };
     if kind != OutputKind::Device {
         let rate = 48000;
         shared.rate.store(rate, Ordering::Relaxed);
@@ -266,15 +277,20 @@ pub fn start(kind: OutputKind, shared: Arc<Shared>, ring: rtrb::Consumer<f32>, a
         let tap = Arc::new(Mutex::new(tap));
         match open(&tap, None) {
             Ok(out) => {
-                let _ = tx.send(Ok(out.rate));
+                let _ = tx.send(out.rate);
                 keep_open(out, &tap, &shared_out);
             }
+            // No sound device yet (headphones still off, a screen asleep): the
+            // music waits, and starts when there is one.
             Err(e) => {
-                let _ = tx.send(Err(e));
+                log::warn!("audio output: none yet: {e}");
+                let rate = 48000;
+                let _ = tx.send(rate);
+                keep_open(Opened { stream: None, rate, lost: Arc::new(AtomicBool::new(true)) }, &tap, &shared_out);
             }
         }
     })?;
-    let rate = rx.recv()??;
+    let rate = rx.recv()?;
     shared.rate.store(rate, Ordering::Relaxed);
     Ok(rate)
 }
@@ -304,11 +320,13 @@ fn keep_open(mut out: Opened, tap: &Arc<Mutex<Tap>>, shared: &Shared) -> ! {
                     // The old one goes only now that the new one plays.
                     out = new;
                     on = true;
+                    shared.silent.store(false, Ordering::Relaxed);
                 }
                 Err(e) => {
                     if tried.is_none() {
                         log::warn!("audio output: couldn't open it again yet: {e}");
                     }
+                    shared.silent.store(true, Ordering::Relaxed);
                     // The old one stays; on a Mac it can carry on by itself
                     // once there is a device again.
                     if let Some(stream) = &out.stream {
@@ -366,7 +384,7 @@ mod tests {
         let (mut tx, ring) = rtrb::RingBuffer::<f32>::new(192_000 * 2 * 5);
         while tx.push(0.1).is_ok() {}
         let (analysis, _rx) = rtrb::RingBuffer::<f32>::new(16);
-        let tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()) };
+        let tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()), gap: false };
         let tap = Arc::new(Mutex::new(tap));
         let out = open(&tap, None).unwrap();
         let (first, rate) = (Arc::downgrade(&out.lost), out.rate as f64);
@@ -406,5 +424,25 @@ mod tests {
         // Quiet music passes untouched.
         let mut lim = Limiter::new(48000);
         assert_eq!(lim.run(0.5, -0.4), (0.5, -0.4));
+    }
+
+    #[test]
+    fn a_gap_counts_when_the_music_goes_on_after_it() {
+        let shared = Arc::new(Shared::new());
+        shared.paused.store(false, Ordering::Relaxed);
+        let (mut tx, ring) = rtrb::RingBuffer::<f32>::new(64);
+        let (analysis, _rx) = rtrb::RingBuffer::<f32>::new(16);
+        let mut tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()), gap: false };
+        let mut out = [0f32; 16];
+        let mut play = |n: usize| {
+            (0..n).for_each(|_| tx.push(0.1).unwrap());
+            tap.fill(&mut out, 2);
+            shared.underruns.load(Ordering::Relaxed)
+        };
+        assert_eq!((play(16), play(8), play(0)), (0, 0, 0), "it may be the end");
+        assert_eq!((play(16), play(16)), (1, 1));
+        play(8);
+        shared.flush.store(true, Ordering::Relaxed);
+        assert_eq!((play(0), play(16)), (1, 1), "a new song isn't a dropout");
     }
 }

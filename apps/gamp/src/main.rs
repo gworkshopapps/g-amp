@@ -67,7 +67,9 @@ impl ApplicationHandler<UserEvent> for Shell {
                 self.app.lib_open(library::Page::Settings, true);
             }
             UserEvent::Wake => {}
-            UserEvent::Open(files) => self.app.open_files(files, true),
+            UserEvent::Open(files) => {
+                self.app.open_files(files, true);
+            }
             UserEvent::Dialog(answer) => self.app.answered(answer),
             UserEvent::Remote { cmd, args, mcp, reply } => {
                 let _ = reply.send(self.app.remote(&cmd, &args, mcp));

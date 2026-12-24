@@ -214,6 +214,16 @@ impl Player {
         let _ = self.cmd.send(Cmd::Unqueue);
     }
 
+    /// Times the sound stopped short since Gamp opened (a click or a gap).
+    pub fn dropouts(&self) -> u64 {
+        self.shared.underruns.load(Ordering::Relaxed)
+    }
+
+    /// Whether the music waits because there is no sound device.
+    pub fn no_device(&self) -> bool {
+        self.shared.silent.load(Ordering::Relaxed)
+    }
+
     pub fn play(&self) {
         let _ = self.cmd.send(Cmd::Play);
     }

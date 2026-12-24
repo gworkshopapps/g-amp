@@ -5,11 +5,18 @@ use std::sync::OnceLock;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
+/// How long a server may say nothing at all, before an answer or in the
+/// middle of one. After Wi-Fi goes or the computer sleeps, a dead connection
+/// stays quiet for good; given up, it's asked for again from the same place.
+/// Long enough for a NAS to start its disks.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+
 fn builder() -> reqwest::ClientBuilder {
     // No overall timeout: streams last as long as the music.
     reqwest::Client::builder()
         .user_agent("Gamp/0.1")
         .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(QUIET)
 }
 
 pub fn client() -> &'static reqwest::Client {
@@ -67,6 +74,23 @@ pub fn err(status: StatusCode, msg: impl Into<String>) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::parse_range;
+
+    /// A server that goes quiet (Wi-Fi gone, the computer slept) fails the read, so it's asked again.
+    #[tokio::test]
+    async fn a_connection_gone_quiet_is_given_up() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let _ = s.read(&mut [0; 2048]).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc").await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        });
+        let body = async { super::client().get(url).send().await.unwrap().bytes().await };
+        let got = tokio::time::timeout(std::time::Duration::from_secs(10), body).await.expect("still waiting");
+        assert!(got.unwrap_err().is_timeout());
+    }
 
     #[test]
     fn ranges() {

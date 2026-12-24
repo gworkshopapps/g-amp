@@ -39,6 +39,8 @@ const JOBS: &[(&str, &str, &str, &str)] = &[
 
 const OFF: &str = "AI assistants are off. Turn on Options › Let AI assistants control Gamp in Gamp first.";
 
+const CLOSING: &str = "Gamp is closing.";
+
 fn usage() -> String {
     let mut s = String::from("Gamp from the command line (Gamp must be open).\n\nUsage: gamp <command> [--json]\n\n");
     for (_, u, d, _) in JOBS {
@@ -91,15 +93,11 @@ impl App {
                 if let Some(f) = files.iter().find(|f| !PathBuf::from(f).exists()) {
                     return Err(format!("Not found: {f}"));
                 }
-                let n = self.playlist.entries.len();
-                if !files.is_empty() {
-                    self.open_files(files.into_iter().map(PathBuf::from).collect(), replace);
-                }
+                let came = !files.is_empty() && self.open_files(files.into_iter().map(PathBuf::from).collect(), replace);
                 if !urls.is_empty() {
                     let entries: Vec<Entry> = urls.into_iter().map(|url| self.listed_entry(Listed::Link { title: url.clone(), url, duration: None })).collect();
                     // Files already took the playlist's place: the links follow them.
-                    let replace = replace && self.playlist.entries.len() == n;
-                    self.put_entries(entries, replace);
+                    self.put_entries(entries, replace && !came);
                 }
             }
             "queue" => {
@@ -153,6 +151,8 @@ impl App {
             "repeat": self.playlist.repeat,
             "rows": self.playlist.entries.len(),
             "skin": self.skin_name(),
+            // Moments of silence because no sound was ready in time, since Gamp opened.
+            "dropouts": self.player.dropouts(),
         })
     }
 }
@@ -178,7 +178,7 @@ pub fn route(proxy: Option<EventLoopProxy<UserEvent>>) -> axum::Router {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let ev = UserEvent::Remote { cmd: b["cmd"].as_str().unwrap_or("").to_owned(), args: b["args"].clone(), mcp: b["mcp"].as_bool().unwrap_or(true), reply: tx };
                 if p.send_event(ev).is_err() {
-                    return Json(json!({ "error": "Gamp is closing." }));
+                    return Json(json!({ "error": CLOSING }));
                 }
                 Json(match tokio::time::timeout(Duration::from_secs(10), rx).await {
                     Ok(Ok(Ok(v))) => json!({ "ok": v }),
@@ -200,10 +200,22 @@ enum Fail {
 fn call(cmd: &str, args: Value, mcp: bool) -> Result<Value, Fail> {
     let url = format!("http://{}:{}/api/remote", gamp_core::server::HOST, gamp_core::port());
     let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| Fail::No(e.to_string()))?;
-    let r: Value = client.post(url).json(&json!({ "cmd": cmd, "args": args, "mcp": mcp })).send().and_then(|r| r.json()).map_err(|_| Fail::NotOpen)?;
-    match r.get("ok") {
-        Some(v) => Ok(v.clone()),
-        None => Err(Fail::No(r["error"].as_str().unwrap_or("Gamp said no.").to_owned())),
+    let r: Value = client.post(url).json(&json!({ "cmd": cmd, "args": args, "mcp": mcp })).send().and_then(|r| r.error_for_status()?.json()).map_err(|_| Fail::NotOpen)?;
+    match (r.get("ok"), r["error"].as_str()) {
+        (Some(v), _) => Ok(v.clone()),
+        (None, Some(e)) => Err(Fail::No(e.to_owned())),
+        // Another program has the port.
+        (None, None) => Err(Fail::NotOpen),
+    }
+}
+
+/// Whether the open Gamp took it. Busy (a big folder to read), or a file that isn't
+/// there: it's still open, and a second one would play over it.
+fn taken(answer: Result<Value, Fail>) -> bool {
+    match answer {
+        Ok(_) => true,
+        Err(Fail::No(e)) => e != CLOSING,
+        Err(Fail::NotOpen) => false,
     }
 }
 
@@ -216,10 +228,10 @@ pub fn hand_over(files: &[PathBuf]) -> bool {
         return false;
     }
     if files.is_empty() {
-        return call("show", json!({}), false).is_ok();
+        return taken(call("show", json!({}), false));
     }
     let items: Vec<PathBuf> = files.iter().map(|f| std::path::absolute(f).unwrap_or_else(|_| f.clone())).collect();
-    call("open", json!({ "items": items }), false).is_ok()
+    taken(call("open", json!({ "items": items }), false))
 }
 
 /// `gamp <command> ...`: runs it and gives the exit code; `None` when the
@@ -423,6 +435,14 @@ fn attach_console() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A second Gamp opens only when no Gamp is there: not when the open one is busy.
+    #[test]
+    fn a_busy_gamp_is_still_an_open_one() {
+        let no = |e: &str| Err(Fail::No(e.into()));
+        assert!(taken(Ok(json!({}))) && taken(no("Gamp didn't answer.")) && taken(no("Not found: /x.mp3")));
+        assert!(!taken(no(CLOSING)) && !taken(Err(Fail::NotOpen)));
+    }
 
     #[test]
     fn places_read_as_seconds() {

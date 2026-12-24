@@ -67,6 +67,7 @@ pub(crate) struct Drag {
 /// Shown while a stream opens, its dots counting up (… then . .. ... again).
 const CONNECTING: &str = "CONNECTING";
 const SEEKING: &str = "SEEKING...";
+const NO_DEVICE: &str = "NO SOUND DEVICE";
 const SLEEP_FADE: f32 = 30.0;
 
 /// The size choices (right-click › Options › Size).
@@ -103,6 +104,8 @@ pub struct App {
     pub(crate) ids: HashMap<u64, usize>,
     /// The engine's id of the last track loaded (not queued).
     loaded: Option<u64>,
+    /// Songs that couldn't play since the last one that did.
+    failed: usize,
     pub main: main_window::View,
     pub eq: eq_window::View,
     pub pl: plw::View,
@@ -265,6 +268,7 @@ impl App {
             playlist: Playlist::default(),
             ids: HashMap::new(),
             loaded: None,
+            failed: 0,
             main,
             eq,
             pl,
@@ -958,27 +962,30 @@ impl App {
         self.mark(Kind::Playlist);
     }
 
-    pub fn open_files(&mut self, paths: Vec<PathBuf>, replace: bool) {
+    /// False when they brought no rows (a skin, a preset, nothing playable).
+    pub fn open_files(&mut self, paths: Vec<PathBuf>, replace: bool) -> bool {
         if let Some(skin) = paths.iter().find(|p| p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "wsz" | "zip"))) {
             self.load_skin(Some(skin.clone()));
-            return;
+            return false;
         }
         if let Some(eq) = paths.iter().find(|p| p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "eqf" | "q1"))) {
             self.import_presets(&eq.clone());
-            return;
+            return false;
         }
-        if let Some(list) = paths.iter().find(|p| playlist::is_list(p)) {
-            let entries: Vec<Entry> = playlist::read_list(list).into_iter().map(|l| self.listed_entry(l)).collect();
-            if entries.is_empty() {
+        let entries: Vec<Entry> = (paths.iter())
+            .flat_map(|p| match playlist::is_list(p) {
+                true => playlist::read_list(p).into_iter().map(|l| self.listed_entry(l)).collect::<Vec<_>>(),
+                false => playlist::expand(std::slice::from_ref(p)).iter().flat_map(|p| crate::longform::entries(p)).collect(),
+            })
+            .collect();
+        if entries.is_empty() {
+            if paths.iter().any(|p| playlist::is_list(p)) {
                 self.main.message = Some(tm("EMPTY PLAYLIST").into());
-                return;
             }
-            return self.put_entries(entries, replace);
+            return false;
         }
-        let entries: Vec<Entry> = playlist::expand(&paths).iter().flat_map(|p| crate::longform::entries(p)).collect();
-        if !entries.is_empty() {
-            self.put_entries(entries, replace);
-        }
+        self.put_entries(entries, replace);
+        true
     }
 
     /// New rows: in place of the playlist (and playing), or after it.
@@ -1122,8 +1129,8 @@ impl App {
     pub(crate) fn answered(&mut self, a: crate::dialog::Answer) {
         let first = a.paths.first().cloned();
         match a.ask {
-            Ask::OpenFiles { replace } | Ask::OpenFolder { replace } if !a.paths.is_empty() => self.open_files(a.paths, replace),
-            Ask::PlaylistFile if first.is_some() => self.open_files(a.paths, true),
+            Ask::OpenFiles { replace } | Ask::OpenFolder { replace } if !a.paths.is_empty() => drop(self.open_files(a.paths, replace)),
+            Ask::PlaylistFile if first.is_some() => drop(self.open_files(a.paths, true)),
             Ask::SkinFile => {
                 if let Some(f) = first {
                     self.load_skin(Some(f));
@@ -1201,10 +1208,32 @@ impl App {
     }
 
     pub(crate) fn step(&mut self, forward: bool) {
-        let moved = if forward { self.playlist.next() } else { self.playlist.previous() };
-        if moved {
-            self.load_current(self.main.state != PlayState::Stopped);
+        self.failed = 0;
+        self.go(forward, self.main.state != PlayState::Stopped);
+    }
+
+    /// To the next (or previous) row; playing, past the ones that are missing. False,
+    /// and what plays goes on, when there is none.
+    fn go(&mut self, forward: bool, play: bool) -> bool {
+        let was = self.playlist.current;
+        let mut why = None;
+        for _ in 0..self.playlist.entries.len() {
+            if !(if forward { self.playlist.next() } else { self.playlist.previous() }) {
+                break;
+            }
+            match self.playlist.current().map(|e| self.input_for(e)) {
+                Some(Err(e)) if play => why = Some(e),
+                _ => {
+                    self.load_current(play);
+                    return true;
+                }
+            }
         }
+        self.playlist.current = was;
+        if let Some(e) = why {
+            self.say_f("CAN'T OPEN: {}", &[&e]);
+        }
+        false
     }
 
     pub(crate) fn play_index(&mut self, i: usize) {
@@ -1212,6 +1241,7 @@ impl App {
         if i == self.playlist.current && self.reopened && self.player.status().state == State::Paused {
             return self.player.play();
         }
+        self.failed = 0;
         if i < self.playlist.entries.len() {
             self.playlist.pick(i);
             self.load_current(true);
@@ -1326,6 +1356,7 @@ impl App {
             match e {
                 AudioEvent::Started { id, .. } if self.old_news(id) => {}
                 AudioEvent::Started { id, format } => {
+                    self.failed = 0;
                     if !format.seekable {
                         // It can't be taken to a place: it plays from where it is.
                         self.seek_wait = None;
@@ -1362,17 +1393,23 @@ impl App {
                         });
                         self.problem("CAN'T PLAY: {}", Some(crate::stats::why(&message, kind.as_deref())));
                         let message = crate::stats::shown(message);
+                        // Repeating a list where nothing can play (the network is down,
+                        // say): once through it, not round and round.
+                        self.failed += 1;
+                        let give_up = self.failed >= self.playlist.entries.len();
                         if next && i != self.playlist.current {
                             // The one after it follows instead.
-                            self.queue_after(i);
+                            if !give_up {
+                                self.queue_after(i);
+                            }
                             self.say_f("CAN'T PLAY: {}", &[&message]);
                             continue;
                         }
                         self.seek_wait = None;
                         // Said even when the next track takes over, so a skip isn't a mystery.
                         // The track Gamp reopened on stays (Play tries it again, at its place).
-                        if self.resume.is_none() && self.playlist.next() {
-                            self.load_current(true);
+                        if self.resume.is_none() && !give_up {
+                            self.go(true, true);
                         }
                         self.say_f("CAN'T PLAY: {}", &[&message]);
                     }
@@ -1454,10 +1491,8 @@ impl App {
         if playing && e.end.is_some_and(|end| s.position >= end) {
             let runs_on = self.playlist.after(self.playlist.current).and_then(|n| self.playlist.entries.get(n)).is_some_and(|n| e.runs_into(n));
             if !runs_on {
-                if std::mem::take(&mut self.stop_after) || self.playlist.after(self.playlist.current).is_none() {
+                if std::mem::take(&mut self.stop_after) || !self.go(true, true) {
                     self.stop();
-                } else {
-                    self.step(true);
                 }
                 return;
             }
@@ -1535,6 +1570,14 @@ impl App {
         self.poll_audio();
         self.sleep_tick();
         self.seek_tick();
+        let silent = self.player.no_device() && self.main.state == PlayState::Playing;
+        if silent && self.main.message.is_none() {
+            self.main.message = Some(tm(NO_DEVICE).into());
+            self.mark(Kind::Main);
+        } else if !silent && self.main.message.as_deref() == Some(tm(NO_DEVICE)) {
+            self.main.message = None;
+            self.mark(Kind::Main);
+        }
         self.update_poll();
         self.update_tick();
         if self.message_until.is_some_and(|t| Instant::now() >= t) {
@@ -2223,8 +2266,10 @@ impl App {
             if e.url.is_some() || !e.path.exists() {
                 continue;
             }
-            let fresh = Entry::read(&e.path);
-            self.playlist.entries[i] = fresh;
+            // A CUE track or a chapter has its own title and length; the file's aren't its.
+            if e.start == 0.0 && e.end.is_none() {
+                self.playlist.entries[i] = Entry { spoken: e.spoken, ..Entry::read(&e.path) };
+            }
             n += 1;
         }
         self.main.message = Some(tmf(if n == 1 { "READ INFO ON {} FILE" } else { "READ INFO ON {} FILES" }, &[&n]));
@@ -2295,7 +2340,7 @@ impl App {
             if e.start > 0.0 || e.end.is_some() {
                 out.push_str(&format!("#EXTGAMP-PART:{:.3},{}\n", e.start, e.end.map(|x| format!("{x:.3}")).unwrap_or_default()));
             }
-            out.push_str(&format!("#EXTINF:{},{}\n{}\n", e.duration.map(|d| d.round() as i64).unwrap_or(-1), e.display(), place));
+            out.push_str(&format!("#EXTINF:{},{}\n{}\n", e.duration.map(|d| d.round() as i64).unwrap_or(-1), e.display().replace(['\r', '\n'], " "), place));
         }
         out
     }
@@ -4291,5 +4336,113 @@ mod tests {
         assert_eq!(again.playlist.entries.len(), 4);
         assert_eq!(again.playlist.current, 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn ticks(app: &mut App, secs: f64) {
+        let start = Instant::now();
+        while start.elapsed().as_secs_f64() < secs {
+            std::thread::sleep(Duration::from_millis(5));
+            app.tick();
+        }
+    }
+
+    #[test]
+    fn a_file_and_a_link_opened_together_both_stay() {
+        let dir = songs("mixed", 2, 1);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        let (a, b) = (dir.join("01 Song 0.wav"), dir.join("02 Song 1.wav"));
+        app.open_files(vec![a], true);
+        app.remote("open", &serde_json::json!({ "items": [b, "http://127.0.0.1:1/x.mp3"] }), false).unwrap();
+        assert_eq!(app.playlist.entries.iter().map(|e| e.url.is_some()).collect::<Vec<_>>(), [false, true]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn next_passes_over_a_missing_song() {
+        let dir = songs("next-missing", 4, 5);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], true);
+        std::fs::remove_file(dir.join("02 Song 1.wav")).unwrap();
+        ticks(&mut app, 0.5);
+        app.step(true);
+        ticks(&mut app, 0.5);
+        assert_eq!(app.playlist.current, 2);
+        app.step(false);
+        ticks(&mut app, 0.5);
+        assert_eq!(app.playlist.current, 0);
+        // Nothing left to go to: what plays goes on.
+        for f in ["03 Song 2.wav", "04 Song 3.wav"] {
+            std::fs::remove_file(dir.join(f)).unwrap();
+        }
+        app.step(true);
+        assert_eq!((app.playlist.current, app.player.status().state), (0, State::Playing));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_broken_song_before_a_missing_one_does_not_end_the_list() {
+        let dir = songs("broken-missing", 4, 1);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], false);
+        app.stop();
+        std::fs::write(dir.join("01 Song 0.wav"), b"not audio at all").unwrap();
+        std::fs::remove_file(dir.join("02 Song 1.wav")).unwrap();
+        app.play_index(0);
+        assert_eq!(play_out(&mut app), ["03 Song 2", "04 Song 3"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeat_gives_up_when_no_song_can_play() {
+        let dir = songs("all-broken", 3, 1);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], true);
+        app.stop();
+        for e in &app.playlist.entries {
+            std::fs::write(&e.path, b"not audio at all").unwrap();
+        }
+        app.set_repeat(true);
+        app.play_index(0);
+        ticks(&mut app, 1.0);
+        let tried = app.loaded;
+        ticks(&mut app, 0.5);
+        assert_eq!(app.loaded, tried, "still trying");
+        // Mended: it plays when asked again.
+        tone(&dir.join("02 Song 1.wav"), 2);
+        app.play_index(0);
+        ticks(&mut app, 0.5);
+        assert_eq!((app.playlist.current, app.main.state), (1, PlayState::Playing));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_extended_info_keeps_an_albums_tracks_apart() {
+        let dir = songs("reread-cue", 1, 10);
+        std::fs::write(dir.join("a.cue"), "FILE \"01 Song 0.wav\" WAVE\n TRACK 01 AUDIO\n  TITLE \"One\"\n  INDEX 01 00:00:00\n TRACK 02 AUDIO\n  TITLE \"Two\"\n  INDEX 01 00:04:00\n").unwrap();
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], true);
+        let was: Vec<_> = app.playlist.entries.iter().map(|e| (e.title.clone(), e.start, e.end)).collect();
+        assert_eq!(was.len(), 2);
+        app.reread_selected();
+        assert_eq!(app.playlist.entries.iter().map(|e| (e.title.clone(), e.start, e.end)).collect::<Vec<_>>(), was);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn playlists_and_songs_opened_together_all_come() {
+        let dir = songs("lists", 3, 1);
+        std::fs::write(dir.join("a.m3u"), "01 Song 0.wav\n").unwrap();
+        std::fs::write(dir.join("b.m3u"), "02 Song 1.wav\n").unwrap();
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.join("a.m3u"), dir.join("b.m3u"), dir.join("03 Song 2.wav")], true);
+        assert_eq!(app.playlist.entries.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["01 Song 0", "02 Song 1", "03 Song 2"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_title_on_two_lines_saves_as_one() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.playlist.set(vec![Entry::remote("/media/x/1.mp3".into(), "Two\r\nlines".into(), String::new(), Some(5.0), false)]);
+        assert_eq!(app.m3u().lines().count(), 3, "{}", app.m3u());
     }
 }

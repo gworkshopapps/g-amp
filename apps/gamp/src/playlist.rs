@@ -200,6 +200,40 @@ fn unpercent(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// XML's `&amp;`, `&#39;` and `&#x27;` as the letters they stand for.
+fn unescape(s: &str) -> String {
+    let mut parts = s.split('&');
+    let mut out = parts.next().unwrap_or("").to_owned();
+    for p in parts {
+        let letter = p.split_once(';').and_then(|(name, rest)| {
+            let c = match name {
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "amp" => '&',
+                _ => {
+                    let n = name.strip_prefix('#')?;
+                    let code = n.strip_prefix(['x', 'X']).map_or_else(|| n.parse().ok(), |h| u32::from_str_radix(h, 16).ok());
+                    char::from_u32(code?)?
+                }
+            };
+            Some((c, rest))
+        });
+        match letter {
+            Some((c, rest)) => {
+                out.push(c);
+                out.push_str(rest);
+            }
+            None => {
+                out.push('&');
+                out.push_str(p);
+            }
+        }
+    }
+    out
+}
+
 /// What the XML playlists list (.wpl, .asx, .xspf, .b4s). Each names its
 /// tracks in one attribute or element, so no XML reader is needed.
 fn parse_xml(text: &str, base: &Path) -> Vec<Listed> {
@@ -210,7 +244,7 @@ fn parse_xml(text: &str, base: &Path) -> Vec<Listed> {
         while let Some(i) = low[at..].find(open) {
             let start = at + i + open.len();
             let Some(len) = low[start..].find(close) else { break };
-            let place = text[start..start + len].trim().replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+            let place = unescape(text[start..start + len].trim());
             out.extend(listed(&place, base, String::new(), None));
             at = start + len;
         }
@@ -610,6 +644,12 @@ mod html_tests {
         assert!(page.contains("<li>X - A &lt;b&gt; <span class=\"time\">(1:30)</span></li>"));
         assert!(page.contains("<li>Station</li>"));
         assert_eq!(length_text(3661.0), "1 hour 1 minute 1 second");
+    }
+
+    #[test]
+    fn xml_playlists_may_write_letters_as_numbers() {
+        let l = parse_xml("<media src=\"http://x/Don&#39;t &#xe9;t&amp;#39;.mp3\"/>", Path::new("/"));
+        assert!(matches!(&l[..], [Listed::Link { url, .. }] if url == "http://x/Don't \u{e9}t&#39;.mp3"), "{l:?}");
     }
 
     #[test]
