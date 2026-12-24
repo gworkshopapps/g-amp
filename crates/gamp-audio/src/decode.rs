@@ -4,7 +4,7 @@
 
 use crossbeam_channel::Receiver;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
@@ -36,6 +36,9 @@ fn probe() -> &'static Probe {
         p
     })
 }
+
+/// Damaged frames passed over since Gamp opened.
+pub static DAMAGED: AtomicU64 = AtomicU64::new(0);
 
 pub type Reopen = std::sync::Arc<dyn Fn(f64) -> anyhow::Result<Input> + Send + Sync>;
 
@@ -327,7 +330,10 @@ impl Source {
                 let decoded = match m.decoder.decode(&packet) {
                     Ok(d) => d,
                     // A damaged frame: skip it, as players do.
-                    Err(SymError::DecodeError(_)) => continue,
+                    Err(SymError::DecodeError(_)) => {
+                        DAMAGED.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
                     Err(e) => return Err(e.into()),
                 };
                 if decoded.frames() == 0 {

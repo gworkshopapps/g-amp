@@ -142,6 +142,8 @@ impl App {
             State::Stopped => "stopped",
         };
         let track = self.playlist.current().map(|e| row(self.playlist.current, e, true));
+        let (late, latest) = self.player.late();
+        let latest: Vec<Value> = latest.iter().map(|l| json!({ "at": l.at, "wait_ms": l.wait_ms, "lost_ms": l.lost_ms })).collect();
         json!({
             "state": state,
             "track": track,
@@ -153,6 +155,11 @@ impl App {
             "skin": self.skin_name(),
             // Moments of silence because no sound was ready in time, since Gamp opened.
             "dropouts": self.player.dropouts(),
+            // Damaged pieces of a file or stream that were passed over.
+            "damaged": gamp_audio::decode::DAMAGED.load(std::sync::atomic::Ordering::Relaxed),
+            // Times the system asked for sound late; `lost_ms` over 0 was heard.
+            "late": late,
+            "late_latest": latest,
         })
     }
 }

@@ -2,6 +2,11 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- **Mac:** the sound has twice the time in reserve, so a busy moment of the computer is less likely to be heard.
+- `gamp status --json` also tells when the system asked for sound late (`late`, `late_latest`) and how many damaged pieces were passed over (`damaged`).
+
 ## 0.3.49 (2026-12-24)
 
 - **Linux:** Alt+L opens the Media Library only. Before, a file dialog came with it when the key was held a moment.

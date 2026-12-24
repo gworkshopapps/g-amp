@@ -25,6 +25,12 @@ pub struct Shared {
     pub refilling: AtomicBool,
     /// There is no device to play on (yet).
     pub silent: AtomicBool,
+    /// The last times the system asked for sound late, or left a piece out
+    /// (macOS). Written by the output's callback, so no locks: see `Late`.
+    late: [AtomicU64; LATE_KEPT],
+    late_count: AtomicU64,
+    /// The output was just started: the time before that is no delay.
+    started: AtomicBool,
     pub rate: AtomicU32,
     /// New EQ settings for the output to take up.
     pub eq: std::sync::Mutex<Option<crate::EqSettings>>,
@@ -43,11 +49,27 @@ impl Shared {
             underruns: AtomicU64::new(0),
             refilling: AtomicBool::new(false),
             silent: AtomicBool::new(false),
+            late: [const { AtomicU64::new(0) }; LATE_KEPT],
+            late_count: AtomicU64::new(0),
+            started: AtomicBool::new(true),
             rate: AtomicU32::new(48000),
             eq: std::sync::Mutex::new(None),
             crossfade_ms: AtomicU32::new(0),
         }
     }
+    /// The latest late requests, oldest first, and how many there were in all.
+    pub fn late(&self) -> (u64, Vec<Late>) {
+        let n = self.late_count.load(Ordering::Acquire);
+        let kept = (n.saturating_sub(LATE_KEPT as u64)..n).map(|i| Late::unpack(self.late[i as usize % LATE_KEPT].load(Ordering::Relaxed)));
+        (n, kept.collect())
+    }
+
+    fn note_late(&self, late: Late) {
+        let n = self.late_count.load(Ordering::Relaxed);
+        self.late[n as usize % LATE_KEPT].store(late.pack(), Ordering::Relaxed);
+        self.late_count.store(n + 1, Ordering::Release);
+    }
+
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Ordering::Relaxed))
     }
@@ -59,6 +81,56 @@ impl Shared {
     }
     pub fn set_balance(&self, b: f32) {
         self.balance.store(b.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed)
+    }
+}
+
+const LATE_KEPT: usize = 32;
+
+/// One time the system asked for sound late.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Late {
+    /// When, in seconds since 1970.
+    pub at: u64,
+    /// How much later than due it asked.
+    pub wait_ms: u16,
+    /// How much the device had moved on without sound: heard as a click or a
+    /// twitch. 0: it was late, but still in time.
+    pub lost_ms: u16,
+}
+
+impl Late {
+    fn pack(self) -> u64 {
+        self.at << 32 | u64::from(self.wait_ms) << 16 | u64::from(self.lost_ms)
+    }
+    fn unpack(v: u64) -> Late {
+        Late { at: v >> 32, wait_ms: (v >> 16) as u16, lost_ms: v as u16 }
+    }
+}
+
+/// Compares when each block of sound was asked for with when it was due.
+#[derive(Default)]
+struct Pace {
+    /// The last block: when it was asked for, its place on the device's own
+    /// clock, and how long it lasts (seconds).
+    last: Option<(f64, f64, f64)>,
+}
+
+impl Pace {
+    /// (waited, lost) in seconds when this block came late.
+    fn step(&mut self, asked: f64, device: f64, len: f64) -> Option<(f64, f64)> {
+        let (a, d, l) = self.last.replace((asked, device, len))?;
+        let (wait, lost) = ((asked - a - l).max(0.0), (device - d - l).max(0.0));
+        // The device's clock is exact; asking wavers by a few milliseconds.
+        (lost > 0.002 || wait > l).then_some((wait, lost))
+    }
+}
+
+/// How much sound the system asks for at a time on a Mac: about 20 ms. Its
+/// own choice is half that, which a busy moment uses up sooner.
+fn mac_block(rate: u32, supported: &cpal::SupportedBufferSize) -> cpal::BufferSize {
+    match *supported {
+        cpal::SupportedBufferSize::Range { min, max } if min <= max => cpal::BufferSize::Fixed((1024 * (rate / 44_100).max(1)).clamp(min, max)),
+        _ => cpal::BufferSize::Default,
     }
 }
 
@@ -220,8 +292,7 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
     let config = device.default_output_config()?;
     let channels = config.channels() as usize;
     let mut stream_config: cpal::StreamConfig = config.config();
-    // About 20 ms per callback: responsive, gentle on the CPU.
-    stream_config.buffer_size = cpal::BufferSize::Default;
+    stream_config.buffer_size = if cfg!(target_os = "macos") { mac_block(config.sample_rate(), config.buffer_size()) } else { cpal::BufferSize::Default };
     match rate {
         Some(rate) => stream_config.sample_rate = rate,
         None => {
@@ -235,12 +306,28 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
     macro_rules! build {
         ($t:ty) => {{
             let (tap, lost, shared) = (tap.clone(), lost.clone(), shared.clone());
+            let (timing, mut pace, mut zero) = (shared.clone(), Pace::default(), None);
             device.build_output_stream(
                 stream_config,
                 // Only ever held up while one stream takes over from another.
-                move |data: &mut [$t], _| match tap.try_lock() {
-                    Ok(mut tap) => tap.fill(data, channels),
-                    Err(_) => data.fill(<$t as FromSample<f32>>::from_sample_(0.0f32)),
+                move |data: &mut [$t], info: &cpal::OutputCallbackInfo| {
+                    if cfg!(target_os = "macos") {
+                        let (now, clock) = (Instant::now(), info.timestamp().callback);
+                        let (now0, clock0) = *zero.get_or_insert((now, clock));
+                        if timing.started.swap(false, Ordering::AcqRel) {
+                            pace = Pace::default();
+                        }
+                        let len = (data.len() / channels) as f64 / stream_config.sample_rate as f64;
+                        let late = pace.step((now - now0).as_secs_f64(), clock.duration_since(clock0).as_secs_f64(), len);
+                        if let Some((wait, lost)) = late.filter(|_| !timing.paused.load(Ordering::Relaxed)) {
+                            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                            timing.note_late(Late { at, wait_ms: (wait * 1000.0).round() as u16, lost_ms: (lost * 1000.0).round() as u16 });
+                        }
+                    }
+                    match tap.try_lock() {
+                        Ok(mut tap) => tap.fill(data, channels),
+                        Err(_) => data.fill(<$t as FromSample<f32>>::from_sample_(0.0f32)),
+                    }
                 },
                 move |e| {
                     log::warn!("audio output: {e}");
@@ -264,6 +351,7 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
         cpal::SampleFormat::F64 => build!(f64),
         other => anyhow::bail!("unsupported output format {other:?}"),
     };
+    shared.started.store(true, Ordering::Release);
     stream.play()?;
     Ok(Opened { stream: Some(stream), rate: stream_config.sample_rate, lost })
 }
@@ -347,6 +435,9 @@ fn keep_open(mut out: Opened, tap: &Arc<Mutex<Tap>>, shared: &Shared) -> ! {
         }
         if want != on {
             if let Some(stream) = &out.stream {
+                if want {
+                    shared.started.store(true, Ordering::Release);
+                }
                 let r = if want { stream.play() } else { stream.pause() };
                 if let Err(e) = r {
                     log::warn!("audio output: {e}");
@@ -380,6 +471,41 @@ mod tests {
         assert!(is_lost(DeviceNotAvailable));
         assert_eq!(is_lost(StreamInvalidated), !cfg!(target_os = "linux"));
         assert!(![Xrun, RealtimeDenied, DeviceChanged].into_iter().any(is_lost));
+    }
+
+    #[test]
+    fn late_requests_are_noted_and_steady_ones_are_not() {
+        let (mut p, len) = (Pace::default(), 0.02);
+        // On time, give or take a few milliseconds.
+        for i in 0..50 {
+            let t = i as f64 * len;
+            assert_eq!(p.step(t + (i % 3) as f64 * 0.003, t, len), None, "block {i}");
+        }
+        // Asked for 30 ms late, but the device lost nothing.
+        let (wait, lost) = p.step(1.03, 1.0, len).unwrap();
+        assert!((0.02..0.04).contains(&wait) && lost < 0.001, "{wait} {lost}");
+        assert_eq!(p.step(1.03, 1.02, len), None);
+        // A whole block left out.
+        let (_, lost) = p.step(1.06, 1.06, len).unwrap();
+        assert!((lost - 0.02).abs() < 0.001, "{lost}");
+
+        let s = Shared::new();
+        for i in 0..40u16 {
+            s.note_late(Late { at: 1_800_000_000 + u64::from(i), wait_ms: i, lost_ms: 65_535 });
+        }
+        let (n, kept) = s.late();
+        assert_eq!((n, kept.len()), (40, LATE_KEPT));
+        assert_eq!(kept[LATE_KEPT - 1], Late { at: 1_800_000_039, wait_ms: 39, lost_ms: 65_535 });
+        assert_eq!(kept[0].wait_ms, 8);
+    }
+
+    #[test]
+    fn the_mac_block_stays_in_what_the_device_takes() {
+        use cpal::{BufferSize::*, SupportedBufferSize::*};
+        assert_eq!(mac_block(48_000, &Range { min: 15, max: 4096 }), Fixed(1024));
+        assert_eq!(mac_block(96_000, &Range { min: 15, max: 4096 }), Fixed(2048));
+        assert_eq!(mac_block(48_000, &Range { min: 15, max: 512 }), Fixed(512));
+        assert_eq!(mac_block(48_000, &Unknown), Default);
     }
 
     /// On the real sound card, silently: the music goes on where it was after

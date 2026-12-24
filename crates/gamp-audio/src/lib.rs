@@ -221,6 +221,12 @@ impl Player {
         self.shared.underruns.load(Ordering::Relaxed)
     }
 
+    /// How often the system asked for sound late since Gamp opened, and the
+    /// latest of them (macOS).
+    pub fn late(&self) -> (u64, Vec<output::Late>) {
+        self.shared.late()
+    }
+
     /// Whether the music waits because there is no sound device.
     pub fn no_device(&self) -> bool {
         self.shared.silent.load(Ordering::Relaxed)
