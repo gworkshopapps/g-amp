@@ -453,9 +453,25 @@ SectionEnd
       ${IfThen} $PassiveMode != 1 ${|} MessageBox MB_OKCANCEL "$(appRunningOkKill)" IDOK kill IDCANCEL cancel ${|}
       kill:
         ; Asked to close first, as by its close button, so it saves; ended only
-        ; if it is still there after five seconds.
-        nsExec::Exec '"$SYSDIR\taskkill.exe" /IM "${MAINBINARYNAME}.exe"'
-        Pop $R0
+        ; if it is still there after five seconds. Every window of its own is
+        ; asked (taskkill asks just one, which may not be the main window).
+        StrCpy $R2 0
+        ${Do}
+          System::Call 'user32::FindWindowExW(p 0, p R2, w "Window Class", p 0) p .R2'
+          ${If} $R2 P= 0
+            ${ExitDo}
+          ${EndIf}
+          System::Call 'user32::GetWindowThreadProcessId(p R2, *i .R3)'
+          System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i R3) p .R4'
+          StrCpy $R5 ""
+          System::Call 'kernel32::QueryFullProcessImageNameW(p R4, i 0, w .R5, *i ${NSIS_MAX_STRLEN})'
+          System::Call 'kernel32::CloseHandle(p R4)'
+          StrLen $R3 "\${MAINBINARYNAME}.exe"
+          StrCpy $R5 $R5 "" -$R3
+          ${If} $R5 == "\${MAINBINARYNAME}.exe"
+            System::Call 'user32::PostMessageW(p R2, i 0x10, p 0, p 0)' ; WM_CLOSE
+          ${EndIf}
+        ${Loop}
         ${For} $R1 1 20
           Sleep 250
           nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
