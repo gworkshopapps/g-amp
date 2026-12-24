@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.49 (2026-12-24)
 
 - **Linux:** Alt+L opens the Media Library only. Before, a file dialog came with it when the key was held a moment.
 - **Linux:** Gamp goes on while a file dialog is open: the song, the display and the command line.
