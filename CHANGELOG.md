@@ -2,8 +2,9 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.46 (2026-12-23)
 
+- **Windows:** Gamp and its installer are signed by Fill in the Blank, LLC. Windows may still warn for a while, until enough people have installed it.
 - **Next and Previous** pass over songs whose file is gone; before, the old song just played on.
 - A playlist on repeat where nothing can play (the network is down, say) is tried once, not round and round.
 - After Wi-Fi drops or the computer sleeps, a stream that went quiet is asked for again from the same place; a station that stays quiet no longer hangs.
