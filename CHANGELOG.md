@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.48 (2026-12-24)
 
 - **Streams don't tremble on a slow connection.** When the sound ran out, Gamp played each bit as it trickled in, dozens of tiny gaps in a row. Now it waits until two seconds are ready, then goes on from the same place.
 - **Windows:** the installer, started by hand while Gamp is open, lets Gamp save and close first. Before, changes from the last ten seconds were lost.
