@@ -117,6 +117,29 @@ jobs:
           hdiutil attach -quiet -nobrowse -mountpoint "$m" target/packages/*.dmg
           "$m/Gamp.app/Contents/MacOS/gamp" --selftest
           hdiutil detach -quiet "$m"
+      # What the installer is made of. tools/sign-windows-release.sh signs the
+      # program and packs it again (the certificate never comes to GitHub).
+      - name: Keep the installer's parts for signing (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p parts/plugins
+          cp target/${{ matrix.target }}/release/gamp.exe parts/
+          cp assets/logo/gamp.ico parts/
+          nsi=$(find target -name installer.nsi -not -path '*/packaging/*' | head -1)
+          cp -r "$(dirname "$nsi")"/. parts/
+          rm -f parts/*setup*.exe parts/nsis-output.exe
+          find "$LOCALAPPDATA/.cargo-packager" \( -name nsis_tauri_utils.dll -o -name ApplicationID.dll \) -exec cp {} parts/plugins/ \;
+          find "$LOCALAPPDATA/.cargo-packager" -name FileAssociation.nsh -exec cp {} parts/ \;
+          find parts -type f | xargs ls -la
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: windows-parts
+          path: parts
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
       - name: Name the files by platform
         shell: bash
         run: |
@@ -133,6 +156,7 @@ jobs:
           done
           ls -la ../../out
       - uses: softprops/action-gh-release@v3
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           draft: true
           name: Gamp ${{ github.ref_name }}
