@@ -238,7 +238,8 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
                 },
                 move |e| {
                     log::warn!("audio output: {e}");
-                    if e.kind() == cpal::ErrorKind::Xrun {
+                    // (ALSA says so each time a stream starts, when nothing was heard.)
+                    if e.kind() == cpal::ErrorKind::Xrun && !cfg!(target_os = "linux") {
                         shared.underruns.fetch_add(1, Ordering::Relaxed);
                     }
                     if is_lost(e.kind()) {

@@ -2,6 +2,19 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- **Next and Previous** pass over songs whose file is gone; before, the old song just played on.
+- A playlist on repeat where nothing can play (the network is down, say) is tried once, not round and round.
+- After Wi-Fi drops or the computer sleeps, a stream that went quiet is asked for again from the same place; a station that stays quiet no longer hangs.
+- **No speakers or headphones yet when Gamp starts:** it says NO SOUND DEVICE and plays as soon as there is one. Before, it stayed silent until you restarted it.
+- Opening several playlists at once, or files together with a web address, brings all of them.
+- Read extended info no longer turns the tracks of a CUE album or the chapters of a book into the whole file.
+- Opening a file while Gamp is busy with a big folder no longer starts a second Gamp.
+- Playlists in WPL, ASX and XSPF whose names have letters written as codes (`&#39;`) are read right, and a title on two lines no longer spoils a saved playlist.
+- `gamp status --json` tells how often the sound stopped short (`dropouts`), to help find the cause of crackling.
+- Favorites, sign-ins and other lists are safer when the computer loses power, and sign-in files are never readable by other users, not even while they are saved.
+
 ## 0.3.45 (2026-12-23)
 
 - **G-Drop has a search bar:** click it (or press /) and type part of a name. The list opens beside the picture; up and down try presets as you go, Enter keeps one. It isn't there in full screen, and the long Presets menu is gone.
