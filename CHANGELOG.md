@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.47 (2026-12-24)
 
 - **Updates download fast every time.** GitHub sometimes sends a file at a crawl, so an update could take ten minutes. Gamp now notices, connects again and goes on from the same place. The progress stays in the display, and clicking Update Gamp again doesn't start it over.
 - An update is installed only if it is exactly the file the release lists.
