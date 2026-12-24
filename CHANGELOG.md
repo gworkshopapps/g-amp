@@ -2,6 +2,13 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- **Linux:** Alt+L opens the Media Library only. Before, a file dialog came with it when the key was held a moment.
+- **Linux:** Gamp goes on while a file dialog is open: the song, the display and the command line.
+- **Linux:** when no program on the computer installs .deb files, Update Gamp says so and opens the download page. Before, it claimed to have opened an installer.
+- **Windows:** the downloaded installer is removed after an update.
+
 ## 0.3.48 (2026-12-24)
 
 - **Streams don't tremble on a slow connection.** When the sound ran out, Gamp played each bit as it trickled in, dozens of tiny gaps in a row. Now it waits until two seconds are ready, then goes on from the same place.

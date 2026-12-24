@@ -71,6 +71,8 @@ pub enum Msg {
     Failed(String),
     /// The download isn't signed by Gamp's maker: nothing was installed.
     Refused,
+    /// Linux: no program here opens a .deb.
+    NoInstaller,
 }
 
 /// "0.10.2" > "0.9.9", tolerating a leading "v".
@@ -276,7 +278,7 @@ fn unpack(dmg: &Path) -> Result<PathBuf, Msg> {
 }
 
 /// Waits for Gamp to close, installs silently, starts it again.
-const WINDOWS: &str = "$p = Get-Process -Id $env:GAMP_PID -ErrorAction SilentlyContinue; if ($p) { $p.WaitForExit() }; Start-Process -Wait -FilePath $env:GAMP_FILE -ArgumentList '/S'; Start-Process -FilePath $env:GAMP_APP";
+const WINDOWS: &str = "$p = Get-Process -Id $env:GAMP_PID -ErrorAction SilentlyContinue; if ($p) { $p.WaitForExit() }; Start-Process -Wait -FilePath $env:GAMP_FILE -ArgumentList '/S'; Start-Process -FilePath $env:GAMP_APP; Remove-Item -LiteralPath $env:GAMP_FILE; Remove-Item -LiteralPath (Split-Path $env:GAMP_FILE)";
 
 const APPIMAGE: &str = r#"while kill -0 "$GAMP_PID" 2>/dev/null; do sleep 0.3; done
 chmod +x "$GAMP_FILE" && mv -f "$GAMP_FILE" "$GAMP_APP"; "$GAMP_APP" &"#;
@@ -368,6 +370,10 @@ impl App {
                 Msg::Ready(file, r) => self.update_apply(&file, &r),
                 Msg::Failed(e) => self.update_by_hand(&gamp_ui::lang::tmf("UPDATE FAILED ({})", &[&e])),
                 // Not the download page: the same file is on it.
+                Msg::NoInstaller => {
+                    let v = self.update.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+                    self.update_by_hand(&gamp_ui::lang::tmf("GAMP {} DIDN'T INSTALL", &[&v]));
+                }
                 Msg::Refused => self.say("UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER"),
             }
             self.mark(crate::app::Kind::Main);
@@ -481,7 +487,17 @@ impl App {
             finish(sh(APPIMAGE), file, Path::new(&image)).map(|_| ()).map_err(|e| e.to_string())
         } else {
             // A .deb needs the system's installer (and your password).
-            crate::backend::open_in_browser(&file.display().to_string());
+            let (tx, rx) = mpsc::channel();
+            self.update_rx = Some(rx);
+            let file = file.to_path_buf();
+            std::thread::spawn(move || {
+                // It says so at once when nothing opens such a file; later, it's the installer that ended.
+                let start = std::time::Instant::now();
+                let opened = std::process::Command::new("xdg-open").arg(&file).status().is_ok_and(|s| s.success());
+                if !opened && start.elapsed() < Duration::from_secs(10) {
+                    let _ = tx.send(Msg::NoInstaller);
+                }
+            });
             self.say_f("OPENED GAMP {} IN YOUR SOFTWARE INSTALLER", &[&r.version]);
             return;
         };

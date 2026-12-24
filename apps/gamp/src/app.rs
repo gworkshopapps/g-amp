@@ -202,6 +202,8 @@ pub struct App {
     /// The saved session, waiting for the windows to exist.
     pub(crate) session: Option<crate::session::Session>,
     pub(crate) last_save: Instant,
+    /// Dialogs that are open (Linux: Gamp goes on meanwhile).
+    asking: Vec<std::mem::Discriminant<Ask>>,
     /// Something may have changed: saved at this time.
     pub(crate) save_due: Option<Instant>,
     /// The last click or key: the display keeps up for a while after it,
@@ -333,6 +335,7 @@ impl App {
             lib_open_at_start: false,
             session: None,
             last_save: Instant::now(),
+            asking: Vec::new(),
             save_due: None,
             stirred: Instant::now(),
             menu_opened: Instant::now(),
@@ -1085,6 +1088,16 @@ impl App {
             });
             return;
         }
+        // On Linux the dialog is another program's: waiting for it here would freeze Gamp.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(proxy) = self.proxy.clone() {
+            let kind = std::mem::discriminant(&ask);
+            if !self.asking.contains(&kind) {
+                self.asking.push(kind);
+                std::thread::spawn(move || proxy.send_event(crate::backend::UserEvent::Dialog(crate::dialog::run(ask, &data))));
+            }
+            return;
+        }
         let answer = crate::dialog::run(ask, &data);
         self.answered(answer);
     }
@@ -1133,6 +1146,7 @@ impl App {
     }
 
     pub(crate) fn answered(&mut self, a: crate::dialog::Answer) {
+        self.asking.retain(|k| *k != std::mem::discriminant(&a.ask));
         let first = a.paths.first().cloned();
         match a.ask {
             Ask::OpenFiles { replace } | Ask::OpenFolder { replace } if !a.paths.is_empty() => drop(self.open_files(a.paths, replace)),

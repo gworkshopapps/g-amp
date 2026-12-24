@@ -3,7 +3,8 @@
 //! main queue: opened during it, Gamp stays mid-event for as long as the
 //! dialog is up, and winit aborts if a window changes screens meanwhile
 //! (a change of scale can't wait its turn). The answer comes back as an
-//! event. Elsewhere they open at once.
+//! event. On Linux they have a thread of their own, and answer the same
+//! way. On Windows they open at once.
 
 use std::path::{Path, PathBuf};
 

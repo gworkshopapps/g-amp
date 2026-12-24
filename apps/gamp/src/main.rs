@@ -162,7 +162,9 @@ impl ApplicationHandler<UserEvent> for Shell {
                 };
                 app.wheel(k, lines);
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            // (Synthetic: a key still held down when a window gets the focus, said again to
+            // that window. Alt+L would open the library and then press L in it.)
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
                 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                 app.bare_key = Some(event.key_without_modifiers());
                 app.key(k, &event.logical_key, event.text.as_deref());
