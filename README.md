@@ -166,6 +166,8 @@ The skin sprite map comes from [Webamp](https://github.com/captbaritone/webamp)
 (MIT). Spotify playback uses [librespot](https://github.com/librespot-org/librespot)
 (MIT), the open-source engine also used by spotifyd and ncspot. Spotify
 does not officially support third-party players, so use it at your own risk.
+The sound output is [cpal](https://github.com/RustAudio/cpal) 0.18.2 (Apache-2.0)
+with [one change](https://github.com/gworkshopapps/phosphor/commit/5cbfe61ff101c5459e5be63062d721a30a483413) for Windows.
 
 Winamp is a trademark of its owner. This project is not affiliated with or
 endorsed by Winamp, Spotify, SoundCloud, Plex, Synology, Dropbox or any
