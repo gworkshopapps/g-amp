@@ -5,6 +5,9 @@ use serde_json::Value;
 
 use super::*;
 
+/// The most a feed may weigh: the biggest real ones (thousands of episodes with
+/// long notes) are some 30 MB.
+const MOST: usize = 64 << 20;
 const SUBSCRIPTIONS: &str = "podcasts.json";
 
 async fn subscriptions() -> Vec<Item> {
@@ -52,12 +55,31 @@ pub fn parse_feed(xml: &str) -> Result<Feed, String> {
     Ok(Feed { title, author, episodes })
 }
 
+/// A feed as text: in the letters the server names, or the feed's first line, or UTF-8.
+fn letters(bytes: &[u8], content_type: &str) -> String {
+    let first = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).to_ascii_lowercase();
+    let first = first.split_once("?>").map_or("", |(l, _)| l);
+    let named = |s: &str, key: &str| s.split_once(key).map(|(_, v)| v.trim_start_matches(['"', '\'']).split(['"', '\'', ';', ' ']).next().unwrap_or("").to_owned());
+    let name = named(content_type, "charset=").or_else(|| named(first, "encoding="));
+    let coding = name.and_then(|n| encoding_rs::Encoding::for_label(n.as_bytes())).unwrap_or(encoding_rs::UTF_8);
+    coding.decode(bytes).0.into_owned()
+}
+
 async fn feed(url: &str) -> Result<Feed, ApiError> {
     let res = client().get(url).send().await.map_err(|e| unreachable("that podcast", e))?;
     if !res.status().is_success() {
         return Err(bad_gateway(format!("The podcast's feed answered {}", res.status())));
     }
-    let xml = res.text().await.map_err(|e| unreachable("that podcast", e))?;
+    let mut res = res;
+    let told = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    let mut bytes = Vec::new();
+    while let Some(b) = res.chunk().await.map_err(|e| unreachable("that podcast", e))? {
+        if bytes.len() + b.len() > MOST {
+            return Err(bad_gateway("That podcast's feed is too big to read"));
+        }
+        bytes.extend_from_slice(&b);
+    }
+    let xml = letters(&bytes, &told);
     parse_feed(&xml).map_err(|e| bad_gateway(format!("That isn't a podcast feed ({e})")))
 }
 
@@ -112,6 +134,40 @@ pub async fn action(action: &str, items: Vec<Item>) -> Result<String, ApiError> 
 
 #[cfg(test)]
 mod tests {
+    /// A "feed" that never ends is given up, not read until the memory is full.
+    #[tokio::test]
+    async fn an_endless_feed_is_given_up() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        let sent = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let _ = s.read(&mut [0; 2048]).await;
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n<rss><channel>").await;
+            let mut n = 0u64;
+            while n < 4 * super::MOST as u64 && s.write_all(&[b' '; 65536]).await.is_ok() {
+                n += 65536;
+            }
+            n
+        });
+        assert!(super::feed(&url).await.err().unwrap().1.contains("too big"));
+        assert!(sent.await.unwrap() < 2 * super::MOST as u64);
+    }
+
+    /// Old feeds aren't all UTF-8.
+    #[tokio::test]
+    async fn a_feed_is_read_in_its_own_letters() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let _ = s.read(&mut [0; 2048]).await;
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=iso-8859-1\r\nConnection: close\r\n\r\n<rss><channel><title>Caf\xe9</title></channel></rss>").await;
+        });
+        assert_eq!(super::feed(&url).await.ok().unwrap().title, "Caf\u{e9}");
+    }
+
     #[test]
     fn reads_feeds() {
         let xml = r#"<?xml version="1.0"?><rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Show</title><itunes:author>Host</itunes:author>

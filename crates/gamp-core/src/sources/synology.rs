@@ -54,7 +54,8 @@ fn why(code: u64) -> &'static str {
     }
 }
 
-async fn query_apis(acc: &Account) -> Result<HashMap<String, Api>, ApiError> {
+/// What the NAS offers, and the address that answered (DSM can send http on to https).
+async fn query_apis(acc: &Account) -> Result<(HashMap<String, Api>, String), ApiError> {
     let names: Vec<&str> = APIS.iter().map(|(n, _)| *n).collect();
     let res = acc
         .http()
@@ -63,6 +64,7 @@ async fn query_apis(acc: &Account) -> Result<HashMap<String, Api>, ApiError> {
         .send()
         .await
         .map_err(|e| unreachable(&acc.name, e))?;
+    let base = res.url().as_str().split("/webapi/").next().unwrap_or_default().to_owned();
     let body: Value = res
         .json()
         .await
@@ -78,11 +80,11 @@ async fn query_apis(acc: &Account) -> Result<HashMap<String, Api>, ApiError> {
     if !out.contains_key("SYNO.AudioStation.Song") {
         return Err(bad_gateway("Audio Station isn't installed on this NAS (Package Center › Audio Station)"));
     }
-    Ok(out)
+    Ok((out, base))
 }
 
 async fn login(acc: &Account, otp: &str) -> Result<(Session, String), ApiError> {
-    let apis = query_apis(acc).await?;
+    let (apis, base) = query_apis(acc).await?;
     let auth = apis.get("SYNO.API.Auth").cloned().unwrap_or(Api { path: "auth.cgi".into(), version: 3 });
     let version = auth.version.to_string();
     let mut q: Vec<(&str, &str)> = vec![
@@ -100,10 +102,11 @@ async fn login(acc: &Account, otp: &str) -> Result<(Session, String), ApiError> 
         // The trusted-device id from the first two-step sign-in.
         q.push(("device_id", &acc.token));
     }
+    // In the body, not the address: addresses end up in logs.
     let res = acc
         .http()
-        .get(format!("{}/webapi/{}", acc.base(), auth.path))
-        .query(&q)
+        .post(format!("{base}/webapi/{}", auth.path))
+        .form(&q)
         .send()
         .await
         .map_err(|e| unreachable(&acc.name, e))?;
@@ -114,7 +117,7 @@ async fn login(acc: &Account, otp: &str) -> Result<(Session, String), ApiError> 
     }
     let sid = s(&body["data"]["sid"]);
     let did = s(&body["data"]["did"]);
-    Ok((Session { base: acc.base().to_owned(), sid, apis, at: Instant::now() }, did))
+    Ok((Session { base, sid, apis, at: Instant::now() }, did))
 }
 
 /// A QuickConnect ID's addresses: at home first, then from away.
@@ -370,6 +373,61 @@ pub async fn media(acc: &Account, id: &str) -> Result<Upstream, ApiError> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// A NAS that takes the sign-in; every request's address and body are kept.
+    async fn nas(seen: Arc<Mutex<Vec<(String, String)>>>) -> String {
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            seen.lock().unwrap().push((uri.to_string(), body.clone()));
+            async move {
+                axum::Json(if uri.path().ends_with("query.cgi") {
+                    json!({ "success": true, "data": { "SYNO.API.Auth": { "path": "auth.cgi", "minVersion": 1, "maxVersion": 7 }, "SYNO.AudioStation.Song": { "path": "song.cgi", "minVersion": 1, "maxVersion": 3 } } })
+                } else if body.contains("passwd=p%26ss+w%C3%B6rd") {
+                    json!({ "success": true, "data": { "sid": "S1" } })
+                } else {
+                    json!({ "success": false, "error": { "code": 400 } })
+                })
+            }
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        url
+    }
+
+    fn account(url: String) -> Account {
+        Account { url, username: "ann".into(), password: "p&ss w\u{f6}rd".into(), token: "TRUSTED".into(), ..Account::builtin(Kind::Synology) }
+    }
+
+    /// Addresses end up in logs (a proxy's, the NAS's own): nothing secret is in one.
+    #[tokio::test]
+    async fn the_sign_in_is_not_in_the_address() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let url = nas(seen.clone()).await;
+        assert_eq!(login(&account(url), "").await.ok().unwrap().0.sid, "S1");
+        login(&account(nas(seen.clone()).await), "123456").await.ok().unwrap();
+        for (address, _) in seen.lock().unwrap().iter() {
+            assert!(!["passwd", "ann", "TRUSTED", "123456"].iter().any(|x| address.contains(x)), "{address}");
+        }
+    }
+
+    /// DSM can send http on to https: the sign-in goes where that leads.
+    #[tokio::test]
+    async fn the_sign_in_follows_the_nas_to_its_other_address() {
+        let to = nas(Default::default()).await;
+        let base = to.clone();
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let to = format!("{to}{uri}");
+            async move { (StatusCode::FOUND, [("location", to)]) }
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let first = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let (session, _) = login(&account(first), "").await.ok().unwrap();
+        assert_eq!((session.sid.as_str(), session.base), ("S1", base));
+    }
+
     #[tokio::test]
     async fn typed_addresses_get_dsm_ports() {
         assert_eq!(super::addresses("http://nas.local").await, ["http://nas.local:5000"]);

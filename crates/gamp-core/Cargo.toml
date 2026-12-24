@@ -19,6 +19,7 @@ tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 bytes = "1"
 # webpki roots rather than the OS store, so TLS works the same everywhere.
+encoding_rs = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "stream", "http2"] }
 # Tags and durations for MP3, FLAC, M4A, OGG, Opus and WAV.
 lofty = "0.22"

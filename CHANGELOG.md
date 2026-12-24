@@ -2,6 +2,12 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- Synology: your password is sent inside the request, no longer in its address, where a server's log could keep it.
+- Podcasts whose feed is in an older text format show accents and other letters right.
+- A podcast feed that never ends is given up instead of filling the memory.
+
 ## 0.3.46 (2026-12-23)
 
 - **Windows:** Gamp and its installer are signed by Fill in the Blank, LLC. Windows may still warn for a while, until enough people have installed it.
