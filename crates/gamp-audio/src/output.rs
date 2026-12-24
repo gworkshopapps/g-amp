@@ -20,6 +20,9 @@ pub struct Shared {
     pub frames_read: AtomicU64,
     /// Times the sound wasn't ready when the device wanted it.
     pub underruns: AtomicU64,
+    /// The music ran out in the middle: silent until the decoder has a few
+    /// seconds ready again. Playing each bit as it trickles in would tremble.
+    pub refilling: AtomicBool,
     /// There is no device to play on (yet).
     pub silent: AtomicBool,
     pub rate: AtomicU32,
@@ -38,6 +41,7 @@ impl Shared {
             flush: AtomicBool::new(false),
             frames_read: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
+            refilling: AtomicBool::new(false),
             silent: AtomicBool::new(false),
             rate: AtomicU32::new(48000),
             eq: std::sync::Mutex::new(None),
@@ -75,8 +79,8 @@ struct Tap {
     analysis: rtrb::Producer<f32>,
     limiter: Limiter,
     eq: crate::eq::Equalizer,
-    /// The music ran out; a dropout if it goes on (at its end it doesn't).
-    gap: bool,
+    /// Music has come out since the last flush, so running out is a gap.
+    flowing: bool,
 }
 
 /// Eases loud peaks down instead of cutting them off flat (which is what
@@ -129,15 +133,16 @@ impl Tap {
                 chunk.commit_all();
             }
             s.frames_read.fetch_add((n / 2) as u64, Ordering::AcqRel);
+            s.refilling.store(false, Ordering::Relaxed);
             s.flush.store(false, Ordering::Release);
-            self.gap = false;
+            self.flowing = false;
         }
         // Never waits: a change held up now is taken on the next callback.
         if let Some(eq) = s.eq.try_lock().ok().and_then(|mut e| e.take()) {
             self.eq.set(eq);
         }
         let silence = T::from_sample(0.0f32);
-        if s.paused.load(Ordering::Relaxed) {
+        if s.paused.load(Ordering::Relaxed) || s.refilling.load(Ordering::Acquire) {
             out.iter_mut().for_each(|o| *o = silence);
             return;
         }
@@ -173,9 +178,10 @@ impl Tap {
         }
         if played > 0 {
             s.frames_read.fetch_add(played, Ordering::AcqRel);
-            if std::mem::replace(&mut self.gap, starved) {
-                s.underruns.fetch_add(1, Ordering::Relaxed);
-            }
+            self.flowing = true;
+        }
+        if starved && std::mem::take(&mut self.flowing) {
+            s.refilling.store(true, Ordering::Release);
         }
     }
 }
@@ -265,7 +271,7 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
 /// Starts the output; returns its sample rate. The stream lives on its
 /// own thread for the life of the program.
 pub fn start(kind: OutputKind, shared: Arc<Shared>, ring: rtrb::Consumer<f32>, analysis: rtrb::Producer<f32>) -> anyhow::Result<u32> {
-    let tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()), gap: false };
+    let tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()), flowing: false };
     if kind != OutputKind::Device {
         let rate = 48000;
         shared.rate.store(rate, Ordering::Relaxed);
@@ -385,7 +391,7 @@ mod tests {
         let (mut tx, ring) = rtrb::RingBuffer::<f32>::new(192_000 * 2 * 5);
         while tx.push(0.1).is_ok() {}
         let (analysis, _rx) = rtrb::RingBuffer::<f32>::new(16);
-        let tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()), gap: false };
+        let tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()), flowing: false };
         let tap = Arc::new(Mutex::new(tap));
         let out = open(&tap, None).unwrap();
         let (first, rate) = (Arc::downgrade(&out.lost), out.rate as f64);
@@ -428,22 +434,24 @@ mod tests {
     }
 
     #[test]
-    fn a_gap_counts_when_the_music_goes_on_after_it() {
+    fn music_that_ran_out_waits_for_more() {
         let shared = Arc::new(Shared::new());
         shared.paused.store(false, Ordering::Relaxed);
         let (mut tx, ring) = rtrb::RingBuffer::<f32>::new(64);
-        let (analysis, _rx) = rtrb::RingBuffer::<f32>::new(16);
-        let mut tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()), gap: false };
-        let mut out = [0f32; 16];
+        let (analysis, _rx) = rtrb::RingBuffer::<f32>::new(64);
+        let mut tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()), flowing: false };
         let mut play = |n: usize| {
+            let mut out = [0f32; 16];
             (0..n).for_each(|_| tx.push(0.1).unwrap());
             tap.fill(&mut out, 2);
-            shared.underruns.load(Ordering::Relaxed)
+            out.iter().filter(|v| **v > 0.02).count()
         };
-        assert_eq!((play(16), play(8), play(0)), (0, 0, 0), "it may be the end");
-        assert_eq!((play(16), play(16)), (1, 1));
-        play(8);
+        assert_eq!((play(0), play(16), play(8)), (0, 16, 8), "nothing to wait for before the first sound");
+        assert_eq!((play(8), play(8)), (0, 0), "a trickle isn't played bit by bit");
+        shared.refilling.store(false, Ordering::Relaxed);
+        assert_eq!(play(0), 16, "it goes on where it was");
+        assert_eq!(play(0), 0);
         shared.flush.store(true, Ordering::Relaxed);
-        assert_eq!((play(0), play(16)), (1, 1), "a new song isn't a dropout");
+        assert_eq!((play(0), play(16)), (0, 16), "a new song starts at once");
     }
 }

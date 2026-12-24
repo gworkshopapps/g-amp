@@ -296,3 +296,41 @@ fn a_bad_sample_does_not_silence_what_follows() {
     assert!(wave.iter().all(|v| v.is_finite()) && wave.iter().any(|v| *v < -0.1), "{:?}", &wave[..8]);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A connection too slow for the music makes a few pauses, not a
+/// tremble of tiny gaps.
+#[test]
+fn a_slow_connection_pauses_now_and_then_instead_of_trembling() {
+    struct Slow(std::io::Cursor<Vec<u8>>, Instant, f64);
+    impl std::io::Read for Slow {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            // Three times the pace of 48 kHz stereo in 16 bits; the output below is far faster.
+            let due = Duration::from_secs_f64(self.0.position() as f64 / (48000.0 * 4.0 * self.2));
+            std::thread::sleep(due.saturating_sub(self.1.elapsed()));
+            let n = buf.len().min(2048);
+            self.0.read(&mut buf[..n])
+        }
+    }
+    let secs = 10u32;
+    let bytes = secs * 48000 * 4;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    wav.extend_from_slice(&48000u32.to_le_bytes());
+    wav.extend_from_slice(&(48000u32 * 4).to_le_bytes());
+    wav.extend_from_slice(b"\x04\0\x10\0data");
+    wav.extend_from_slice(&bytes.to_le_bytes());
+    wav.resize(44 + bytes as usize, 9);
+    let p = Player::new(OutputKind::NullFast).unwrap();
+    p.load(Input::stream(Slow(std::io::Cursor::new(wav), Instant::now(), 3.0), Some("wav".into())), true);
+    let start = Instant::now();
+    let mut done = false;
+    while !done && start.elapsed() < Duration::from_secs(25) {
+        done = p.events().try_iter().any(|e| matches!(e, Event::Finished { .. }));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    println!("{} gaps in {:.1} s", p.dropouts(), start.elapsed().as_secs_f64());
+    assert!(done, "it never reached the end");
+    assert!((1..=5).contains(&p.dropouts()), "{} gaps", p.dropouts());
+}

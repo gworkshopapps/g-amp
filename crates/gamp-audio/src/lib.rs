@@ -33,6 +33,8 @@ use resample::Resampler;
 /// disk under load) doesn't make the music skip. The EQ, volume and pause
 /// act at the output, after the ring, so they still answer at once.
 const RING_SECONDS: f32 = 5.0;
+/// After the music ran out, how much is ready before it goes on.
+const REFILL_SECONDS: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -359,6 +361,9 @@ impl Worker {
                 }
             }
             self.announce();
+            if self.current.is_none() {
+                self.shared.refilling.store(false, Ordering::Release);
+            }
             if self.state != State::Playing || self.current.is_none() {
                 if let Ok(cmd) = self.cmds.recv_timeout(Duration::from_millis(30)) {
                     self.command(cmd);
@@ -469,6 +474,9 @@ impl Worker {
 
     /// Moves converted audio into the ring; false while some is left.
     fn drain_backlog(&mut self) -> bool {
+        if self.filled() as f32 >= self.rate as f32 * 2.0 * REFILL_SECONDS && self.shared.refilling.swap(false, Ordering::AcqRel) {
+            self.shared.underruns.fetch_add(1, Ordering::Relaxed);
+        }
         if self.backlog.is_empty() {
             return true;
         }
@@ -521,6 +529,7 @@ impl Worker {
         }
         if self.shared.flush.swap(false, Ordering::AcqRel) {
             // The output is gone or stuck: drop what it never took.
+            self.shared.refilling.store(false, Ordering::Release);
             self.shared.frames_read.store(self.written, Ordering::Release);
         }
         self.written = self.shared.frames_read.load(Ordering::Acquire).max(self.written);
@@ -743,6 +752,8 @@ impl Worker {
         // ponytail: the stretcher's last few milliseconds are dropped at a track's end.
         self.stretch.reset();
         self.drain_all();
+        // Its end is all here: nothing more to wait for.
+        self.shared.refilling.store(false, Ordering::Release);
         if let Some(c) = self.current.take() {
             self.done.push_back(c);
             if self.done.len() > 3 {

@@ -2,6 +2,10 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- **Streams don't tremble on a slow connection.** When the sound ran out, Gamp played each bit as it trickled in, dozens of tiny gaps in a row. Now it waits until two seconds are ready, then goes on from the same place.
+
 ## 0.3.47 (2026-12-24)
 
 - **Updates download fast every time.** GitHub sometimes sends a file at a crawl, so an update could take ten minutes. Gamp now notices, connects again and goes on from the same place. The progress stays in the display, and clicking Update Gamp again doesn't start it over.
