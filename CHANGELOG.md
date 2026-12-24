@@ -4,6 +4,8 @@ What changed in each Gamp release. Downloads are on the Releases page.
 
 ## Unreleased
 
+- **Updates download fast every time.** GitHub sometimes sends a file at a crawl, so an update could take ten minutes. Gamp now notices, connects again and goes on from the same place. The progress stays in the display, and clicking Update Gamp again doesn't start it over.
+- An update is installed only if it is exactly the file the release lists.
 - Synology: your password is sent inside the request, no longer in its address, where a server's log could keep it.
 - Podcasts whose feed is in an older text format show accents and other letters right.
 - A podcast feed that never ends is given up instead of filling the memory.

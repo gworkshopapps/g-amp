@@ -34,6 +34,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 sys-locale = "0.3"
 # Old playlists in Windows text.
 encoding_rs = "0.8"
+sha2 = "0.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Where the pointer is while a window is dragged (X11).

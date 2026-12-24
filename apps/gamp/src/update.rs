@@ -25,6 +25,9 @@ pub struct Release {
     pub page: String,
     /// The file for this computer, if the release has one.
     pub asset: Option<(String, String)>,
+    /// Its SHA-256, as GitHub lists it. Without one it isn't installed.
+    #[serde(default)]
+    pub sha256: String,
     /// What's new, as plain text.
     #[serde(default)]
     pub notes: String,
@@ -92,12 +95,14 @@ pub fn pick_asset(names: &[String]) -> Option<usize> {
     want.iter().find_map(|w| names.iter().position(|n| n.to_lowercase().ends_with(w)))
 }
 
-fn client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder().user_agent(concat!("Gamp/", env!("CARGO_PKG_VERSION"))).connect_timeout(Duration::from_secs(15)).timeout(None).build().expect("http client")
+/// `quiet`: how long an answer, or the next piece of one, may take. (Set here it is
+/// for each; set on a request it is for the whole download.)
+fn client(quiet: Duration) -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder().user_agent(concat!("Gamp/", env!("CARGO_PKG_VERSION"))).connect_timeout(Duration::from_secs(15)).timeout(quiet).build().expect("http client")
 }
 
 fn check() -> Result<Option<Release>, String> {
-    let r: serde_json::Value = client().get(API).timeout(Duration::from_secs(20)).send().map_err(|e| e.to_string())?.json().map_err(|e| e.to_string())?;
+    let r: serde_json::Value = client(Duration::from_secs(20)).get(API).send().map_err(|e| e.to_string())?.json().map_err(|e| e.to_string())?;
     let tag = r["tag_name"].as_str().unwrap_or("").to_owned();
     if tag.is_empty() {
         return Err("no releases yet".into());
@@ -111,8 +116,9 @@ fn check() -> Result<Option<Release>, String> {
         .unwrap_or_default();
     let names: Vec<String> = assets.iter().map(|a| a.0.clone()).collect();
     let asset = pick_asset(&names).map(|i| assets[i].clone());
+    let sha256 = asset.as_ref().and_then(|(name, _)| r["assets"].as_array()?.iter().find(|x| x["name"] == name.as_str())?["digest"].as_str()?.strip_prefix("sha256:")).unwrap_or("").to_owned();
     let body = r["body"].as_str().unwrap_or("");
-    Ok(Some(Release { version: tag.trim_start_matches('v').to_owned(), page: r["html_url"].as_str().unwrap_or("").to_owned(), asset, notes: plain_notes(body), urgent: urgent(body, env!("CARGO_PKG_VERSION")) }))
+    Ok(Some(Release { version: tag.trim_start_matches('v').to_owned(), page: r["html_url"].as_str().unwrap_or("").to_owned(), asset, sha256, notes: plain_notes(body), urgent: urgent(body, env!("CARGO_PKG_VERSION")) }))
 }
 
 /// "Gamp 0.4.0 is out: update now?", with what's new. Later: it stays in the menu.
@@ -122,32 +128,93 @@ fn question(r: &Release) -> String {
     tf("Gamp {} is out (you have {}). Update now? Gamp closes, updates and opens again.", &[&r.version, &env!("CARGO_PKG_VERSION")]) + &notes
 }
 
-fn download(url: &str, to: &Path, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
+/// GitHub gives about one connection in three some 30 KB/s for its whole life,
+/// and the next one thousands: below this over `WATCH`, another is tried.
+const CRAWL: u64 = 100 * 1024;
+const WATCH: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+/// So many times; after that it's this computer's line that is slow, and it goes on.
+const SWAPS: u32 = 6;
+
+/// Fetches `url`, going on from the same place when a connection breaks, says
+/// nothing or crawls. The file is kept only if it is the one the release lists.
+fn download(url: &str, sha256: &str, to: &Path, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
-    let mut res = client().get(url).send().map_err(|e| e.to_string())?;
-    if !res.status().is_success() {
-        return Err(format!("download answered {}", res.status()));
-    }
-    let total = res.content_length().unwrap_or(0);
     let mut file = std::fs::File::create(to).map_err(|e| e.to_string())?;
-    let mut buf = vec![0u8; 256 * 1024];
-    let (mut got, mut last) = (0u64, 0u8);
-    loop {
-        let n = res.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        got += n as u64;
-        if total > 0 {
-            let pct = (got * 100 / total) as u8;
-            if pct != last {
-                last = pct;
-                let _ = tx.send(Msg::Progress(pct));
+    let mut sum = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let (mut got, mut total, mut last) = (0u64, None, None);
+    let (mut swaps, mut fails) = (0, 0);
+    while total.is_none_or(|t| got < t) {
+        // How it went wrong, if it did; the connection's end is found by `total`.
+        let mut why = String::from("the connection broke off");
+        // A client of its own, or it could ask again over the same slow connection.
+        let res = client(WATCH * 3).get(url).header("Range", format!("bytes={got}-")).send();
+        let before = got;
+        match res {
+            Err(e) => why = e.to_string(),
+            Ok(r) if !r.status().is_success() => why = format!("download answered {}", r.status()),
+            Ok(mut res) => {
+                if res.status() != reqwest::StatusCode::PARTIAL_CONTENT && got > 0 {
+                    // It only sends the whole file: from the start again.
+                    use std::io::Seek;
+                    file.rewind().and_then(|_| file.set_len(0)).map_err(|e| e.to_string())?;
+                    (got, sum) = (0, Sha256::new());
+                }
+                total = total.or(res.content_length().map(|n| n + got));
+                let (mut since, mut mark) = (std::time::Instant::now(), got);
+                loop {
+                    match res.read(&mut buf) {
+                        Ok(0) => {
+                            // No length was given: this is all of it.
+                            total = total.or(Some(got));
+                            break;
+                        }
+                        Ok(n) => {
+                            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                            sum.update(&buf[..n]);
+                            got += n as u64;
+                        }
+                        Err(e) => {
+                            why = e.to_string();
+                            break;
+                        }
+                    }
+                    let pct = total.filter(|t| *t > 0).map_or(0, |t| (got.min(t) * 100 / t) as u8);
+                    if last != Some(pct) {
+                        last = Some(pct);
+                        let _ = tx.send(Msg::Progress(pct));
+                    }
+                    if since.elapsed() >= WATCH {
+                        if swaps < SWAPS && ((got - mark) as f64) < CRAWL as f64 * since.elapsed().as_secs_f64() {
+                            log::info!("update: a slow connection, trying another at {got} bytes");
+                            swaps += 1;
+                            break;
+                        }
+                        (since, mark) = (std::time::Instant::now(), got);
+                    }
+                }
             }
         }
+        if got > before {
+            fails = 0;
+        } else if total != Some(got) {
+            fails += 1;
+            if fails >= 5 {
+                return Err(why);
+            }
+            std::thread::sleep(WATCH / 5 * fails);
+        }
+    }
+    file.sync_all().map_err(|e| e.to_string())?;
+    if hex(&sum.finalize()) != sha256.to_lowercase() {
+        return Err("the download is damaged".into());
     }
     Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A new folder only this user can write in: on Linux the temporary folder
@@ -249,6 +316,9 @@ fn can_write_beside(path: &Path) -> bool {
 impl App {
     /// Asks GitHub in the background; `said` reports "up to date" too.
     pub fn update_check(&mut self, said: bool) {
+        if self.update_coming {
+            return;
+        }
         self.update_checked = std::time::Instant::now();
         let (tx, rx) = mpsc::channel();
         self.update_rx = Some(rx);
@@ -261,6 +331,9 @@ impl App {
         let Some(rx) = &self.update_rx else { return };
         let msgs: Vec<Msg> = rx.try_iter().collect();
         for m in msgs {
+            if matches!(m, Msg::Ready(..) | Msg::Failed(_) | Msg::Refused) {
+                self.update_coming = false;
+            }
             match m {
                 Msg::Checked(Ok(Some(r)), said) => {
                     self.main.message = Some(gamp_ui::lang::tmf("GAMP {} IS OUT - RIGHT-CLICK › UPDATE", &[&r.version]));
@@ -289,7 +362,8 @@ impl App {
                 }
                 Msg::Progress(p) => {
                     self.main.message = Some(gamp_ui::lang::tmf("DOWNLOADING UPDATE {}%", &[&p]));
-                    self.message_until = Some(std::time::Instant::now() + Duration::from_secs(3));
+                    // Until the next step, also when that takes a while.
+                    self.message_until = Some(std::time::Instant::now() + Duration::from_secs(60));
                 }
                 Msg::Ready(file, r) => self.update_apply(&file, &r),
                 Msg::Failed(e) => self.update_by_hand(&gamp_ui::lang::tmf("UPDATE FAILED ({})", &[&e])),
@@ -361,13 +435,17 @@ impl App {
             crate::backend::open_in_browser(&r.page);
             return self.say("OPENED THE DOWNLOAD PAGE");
         };
+        // A second click doesn't start it over.
+        if std::mem::replace(&mut self.update_coming, true) {
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         self.update_rx = Some(rx);
         self.say("DOWNLOADING UPDATE…");
         std::thread::spawn(move || {
             let got = private_dir().map_err(|e| e.to_string()).and_then(|dir| {
                 let file = dir.join(&name);
-                download(&url, &file, &tx).map(|_| file)
+                download(&url, &r.sha256, &file, &tx).map(|_| file)
             });
             let got = got.map_err(Msg::Failed).and_then(|file| {
                 if !cfg!(target_os = "macos") {
@@ -446,6 +524,129 @@ mod tests {
         }
     }
 
+    /// A server for one file. `slow`: connections that crawl; `quiet`: ones that stop half way.
+    fn server(data: Vec<u8>, slow: &'static [usize], quiet: &'static [usize]) -> (String, std::sync::Arc<std::sync::Mutex<Vec<usize>>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for (i, s) in l.incoming().enumerate() {
+                let (mut s, data, seen) = (s.unwrap(), data.clone(), seen.clone());
+                std::thread::spawn(move || {
+                    let mut b = [0; 4096];
+                    let n = s.read(&mut b).unwrap();
+                    let q = String::from_utf8_lossy(&b[..n]).to_lowercase();
+                    let from: usize = q.split("bytes=").nth(1).and_then(|r| r.split('-').next()?.parse().ok()).unwrap_or(0);
+                    seen.lock().unwrap().push(from);
+                    let rest = &data[from..];
+                    let _ = write!(s, "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", rest.len());
+                    if quiet.contains(&i) {
+                        let _ = s.write_all(&rest[..rest.len() / 2]);
+                        std::thread::sleep(Duration::from_secs(30));
+                    } else if slow.contains(&i) {
+                        for c in rest.chunks(2000) {
+                            if s.write_all(c).is_err() {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    } else {
+                        let _ = s.write_all(rest);
+                    }
+                });
+            }
+        });
+        (url, asked)
+    }
+
+    fn fetched(name: &str, data: &[u8], url: &str, sum: &str) -> (Result<(), String>, bool, Vec<u8>) {
+        let to = std::env::temp_dir().join(format!("gamp-download-{name}-{}", std::process::id()));
+        let (tx, rx) = mpsc::channel();
+        let r = download(url, sum, &to, &tx);
+        let full = rx.try_iter().any(|m| matches!(m, Msg::Progress(100)));
+        let got = std::fs::read(&to).unwrap_or_default();
+        let _ = std::fs::remove_file(&to);
+        assert!(r.is_err() || got == data);
+        (r, full, got)
+    }
+
+    #[test]
+    fn a_crawling_or_quiet_download_goes_on_over_a_new_connection() {
+        let data: Vec<u8> = (0..900_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let sum = hex(&<sha2::Sha256 as sha2::Digest>::digest(&data));
+        let (url, asked) = server(data.clone(), &[0, 1], &[2]);
+        let start = std::time::Instant::now();
+        let (r, full, _) = fetched("slow", &data, &url, &sum);
+        assert_eq!((r, full), (Ok(()), true));
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 4, "{asked:?}");
+        assert!(asked.windows(2).all(|w| w[0] < w[1]), "each goes on from where the last one was: {asked:?}");
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
+    /// Everybody's line being slow is no reason never to finish.
+    #[test]
+    fn a_slow_line_still_gets_there() {
+        let data = vec![5u8; 260_000];
+        let sum = hex(&<sha2::Sha256 as sha2::Digest>::digest(&data));
+        let (url, asked) = server(data.clone(), &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], &[]);
+        assert_eq!(fetched("line", &data, &url, &sum).0, Ok(()));
+        assert_eq!(asked.lock().unwrap().len() as u32, SWAPS + 1);
+    }
+
+    /// The real thing: `GAMP_TEST_ASSET=setup.exe cargo test -p gamp real_downloads -- --ignored --nocapture`
+    #[test]
+    #[ignore = "downloads the latest release eight times"]
+    fn real_downloads() {
+        let r: serde_json::Value = client(Duration::from_secs(20)).get(API).send().unwrap().json().unwrap();
+        let end = std::env::var("GAMP_TEST_ASSET").unwrap();
+        let a = r["assets"].as_array().unwrap().iter().find(|a| a["name"].as_str().unwrap().ends_with(&end)).unwrap().clone();
+        let all: Vec<_> = (0..8)
+            .map(|i| {
+                let (url, sum) = (a["browser_download_url"].as_str().unwrap().to_owned(), a["digest"].as_str().unwrap().replace("sha256:", ""));
+                std::thread::spawn(move || {
+                    let to = std::env::temp_dir().join(format!("gamp-real-{i}-{}", std::process::id()));
+                    let (tx, _rx) = mpsc::channel();
+                    let start = std::time::Instant::now();
+                    let r = download(&url, &sum, &to, &tx);
+                    println!("{i}: {r:?} in {:.0?}", start.elapsed());
+                    let _ = std::fs::remove_file(&to);
+                    r
+                })
+            })
+            .collect();
+        assert!(all.into_iter().all(|t| t.join().unwrap().is_ok()));
+    }
+
+    #[test]
+    fn a_second_click_leaves_the_download_alone_and_its_progress_stays() {
+        let mut app = App::new(gamp_audio::OutputKind::Null, None).unwrap();
+        app.update = Some(Release { version: "9.0.0".into(), page: String::new(), asset: Some(("x".into(), "http://127.0.0.1:1/x".into())), sha256: String::new(), notes: String::new(), urgent: false });
+        let (tx, rx) = mpsc::channel();
+        (app.update_rx, app.update_coming) = (Some(rx), true);
+        app.update_install();
+        app.update_check(true);
+        tx.send(Msg::Progress(7)).unwrap();
+        app.update_poll();
+        assert_eq!(app.main.message.as_deref(), Some("DOWNLOADING UPDATE 7%"));
+        assert!(app.message_until.unwrap() > std::time::Instant::now() + Duration::from_secs(30));
+        // Failed: the button may start it again.
+        tx.send(Msg::Refused).unwrap();
+        app.update_poll();
+        assert!(!app.update_coming);
+    }
+
+    #[test]
+    fn a_download_that_is_not_the_listed_file_is_refused() {
+        let data = vec![1u8; 5000];
+        let (url, _) = server(data.clone(), &[], &[]);
+        for sum in ["", "00"] {
+            assert_eq!(fetched("sum", &data, &url, sum).0, Err("the download is damaged".into()));
+        }
+    }
+
     #[test]
     fn release_notes_read_as_plain_text() {
         let md = "## SoundCloud\n\n- **See when tracks were posted.** Click a header.\n- Latest from an artist.\n";
@@ -466,7 +667,7 @@ mod tests {
 
     #[test]
     fn a_start_after_an_update_knows_whether_it_took() {
-        let r = Release { version: "0.4.0".into(), page: String::new(), asset: None, notes: String::new(), urgent: false };
+        let r = Release { version: "0.4.0".into(), page: String::new(), asset: None, sha256: String::new(), notes: String::new(), urgent: false };
         assert!(failed_attempt(&r, "0.3.0"), "still the old version: it didn't take");
         assert!(!failed_attempt(&r, "0.4.0"));
         assert!(!failed_attempt(&r, "0.4.1"));

@@ -219,6 +219,8 @@ pub struct App {
     pub(crate) update_rx: Option<std::sync::mpsc::Receiver<crate::update::Msg>>,
     /// `gamp --update`: install a newer version without asking, or quit.
     pub(crate) update_now: bool,
+    /// An update is downloading.
+    pub(crate) update_coming: bool,
     pub(crate) update_checked: Instant,
     /// When a display message should go away by itself.
     pub(crate) message_until: Option<Instant>,
@@ -339,6 +341,7 @@ impl App {
             update: None,
             update_rx: None,
             update_now: false,
+            update_coming: false,
             update_checked: Instant::now(),
             message_until: None,
         })
