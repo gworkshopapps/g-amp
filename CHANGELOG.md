@@ -2,10 +2,26 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.50 (2026-12-25)
 
 - **Mac:** the sound has twice the time in reserve, so a busy moment of the computer is less likely to be heard.
 - `gamp status --json` also tells when the system asked for sound late (`late`, `late_latest`) and how many damaged pieces were passed over (`damaged`).
+- A stream that hangs holds nothing else up: Pause, Stop, Next and another song answer at once.
+- A short break in the internet connection doesn't end a song: Gamp keeps trying while there is music in hand, and for a minute after.
+- Your playlist, settings, sign-ins and favorites are safer: a full drive or a crash while saving leaves the last good copy, and a damaged file is kept beside the new one instead of being written over.
+- A SoundCloud link that can't be opened no longer makes the next list replace your playlist.
+- An update you started, and the media keys on Windows and Linux, work while Gamp is stopped and left alone.
+- Closing Gamp doesn't wait for a library scan.
+- Spotify: a song that is cut off goes on from there, and one that can't be played is skipped, instead of silence to its end.
+- SoundCloud: hours into a long mix, the sound stays at its place when SoundCloud's links are renewed.
+- Radio: the song a station names shows in the display, and an old SHOUTcast station that goes quiet is given up.
+- Several files opened together from Windows Explorer go into one playlist, in one Gamp.
+- Linux: file names in an old encoding are played and saved; a failed AppImage update leaves the old Gamp in place.
+- Media Library: big lists sort at once, and the song you picked stays picked.
+- Google Drive's drive is found on Windows.
+- `gamp play` leaves music that is playing alone, and a link's full address is never shown to the command line or an assistant.
+- "Stop after current track" also works inside a CUE album or a book with chapters. The I in the main window opens File info. The equalizer's AUTO says it isn't available.
+- Security fixes in Gamp's local server.
 
 ## 0.3.49 (2026-12-24)
 

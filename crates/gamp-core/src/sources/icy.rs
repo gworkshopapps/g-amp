@@ -19,6 +19,21 @@ pub fn now_playing(url: &str) -> Option<String> {
     titles().lock().unwrap().get(url).cloned()
 }
 
+fn latest() -> &'static Mutex<Option<String>> {
+    static L: Mutex<Option<String>> = Mutex::new(None);
+    &L
+}
+
+/// The title the station being played sent last.
+pub fn title() -> Option<String> {
+    latest().lock().unwrap().clone()
+}
+
+/// Another station: nothing said yet.
+pub fn forget() {
+    *latest().lock().unwrap() = None;
+}
+
 enum State {
     Audio(usize),
     Length,
@@ -99,6 +114,7 @@ where
         chunk.map(|c| {
             let out = strip.feed(&c);
             if let Some(t) = strip.title.take() {
+                *latest().lock().unwrap() = Some(t.clone());
                 titles().lock().unwrap().insert(url.clone(), t);
             }
             Bytes::from(out)

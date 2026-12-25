@@ -39,6 +39,7 @@ pub struct Session {
     pub bands: [f32; 10],
     pub tracks: Vec<SavedEntry>,
     pub current: usize,
+    #[serde(with = "gamp_core::store::paths::opt")]
     pub skin: Option<PathBuf>,
     pub playlist_size: (u32, u32),
     pub library_size: (u32, u32),
@@ -70,6 +71,7 @@ pub struct Session {
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct SavedEntry {
+    #[serde(with = "gamp_core::store::paths::opt")]
     pub path: Option<PathBuf>,
     pub url: Option<String>,
     pub live: bool,
@@ -109,11 +111,25 @@ impl App {
         if self.save_due.is_some_and(|t| Instant::now() >= t) || self.last_save.elapsed() > Duration::from_secs(10) {
             self.save_due = None;
             self.last_save = Instant::now();
-            self.save_session();
+            if let Err(e) = self.try_save() {
+                // Said once: it's tried again every few seconds.
+                if !std::mem::replace(&mut self.save_failed, true) {
+                    log::warn!("the session can't be saved: {e}");
+                    self.say_f("CAN'T SAVE: {}", &[&e]);
+                }
+            } else {
+                self.save_failed = false;
+            }
         }
     }
 
     pub fn save_session(&self) {
+        if let Err(e) = self.try_save() {
+            log::warn!("the session can't be saved: {e}");
+        }
+    }
+
+    fn try_save(&self) -> std::io::Result<()> {
         let mut windows = HashMap::new();
         for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis] {
             if let Some(w) = self.win(k) {
@@ -180,19 +196,12 @@ impl App {
             keys: self.keys.custom.clone(),
             mcp: self.mcp_on,
         };
-        if let Ok(json) = serde_json::to_vec_pretty(&s) {
-            let path = self.data_dir.join(FILE);
-            let tmp = path.with_extension("tmp");
-            let _ = std::fs::create_dir_all(&self.data_dir);
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(tmp, path);
-            }
-        }
+        std::fs::create_dir_all(&self.data_dir)?;
+        gamp_core::store::write_beside(&self.data_dir.join(FILE), &serde_json::to_vec_pretty(&s)?, false)
     }
 
     pub fn load_session(&mut self) -> Option<Session> {
-        let bytes = std::fs::read(self.data_dir.join(FILE)).ok()?;
-        let s: Session = serde_json::from_slice(&bytes).ok()?;
+        let s: Session = gamp_core::store::read_kept(&self.data_dir.join(FILE))?;
         self.size = if s.size >= 1.0 { s.size.min(3.0) } else if s.double { 2.0 } else { 1.0 };
         self.on_top = s.on_top;
         self.donate_hidden = s.donate_hidden;
@@ -210,7 +219,6 @@ impl App {
         self.playlist.shuffle = s.shuffle;
         self.playlist.repeat = s.repeat;
         self.eq.on = s.eq_on;
-        self.eq.auto = s.eq_auto;
         self.eq.preamp = s.preamp;
         self.eq.bands = s.bands;
         self.player.set_eq(gamp_audio::EqSettings { on: s.eq_on, preamp: s.preamp, bands: s.bands });

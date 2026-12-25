@@ -49,7 +49,7 @@ impl Social {
         // until 0.3.43 these wrote over them (and they over these).
         let file = dir.join("social.json");
         let read = |p: &Path| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).filter(serde_json::Value::is_object).and_then(|v| serde_json::from_value::<Accounts>(v).ok());
-        let kept = read(&file);
+        let kept = gamp_core::store::read_kept::<Accounts>(&file);
         let moved = kept.is_none().then(|| read(&dir.join("accounts.json"))).flatten();
         let moving = moved.is_some();
         let accounts = kept.or(moved).unwrap_or_default();
@@ -84,11 +84,8 @@ impl Social {
     pub fn save(&mut self) {
         self.apply();
         if let Ok(b) = serde_json::to_vec(&self.accounts) {
-            let _ = std::fs::write(&self.file, b);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&self.file, std::fs::Permissions::from_mode(0o600));
+            if let Err(e) = gamp_core::store::write_beside(&self.file, &b, true) {
+                log::warn!("sign-ins not saved: {e}");
             }
         }
     }

@@ -62,7 +62,12 @@ const KINDS: &[(&str, &str, &str)] = &[
     ("plex", "Plex (address and token)", "http://nas:32400"),
 ];
 
+/// Between a search's list and its number, in the key its answer comes back with.
+const SEARCH: &str = "\u{1f}#";
+
 pub struct LibState {
+    /// How many searches were asked for.
+    pub searches: u64,
     pub view: lw::View,
     pub hots: Vec<(Hot, lw::R)>,
     pub sources: Vec<Source>,
@@ -108,6 +113,7 @@ impl Default for LibState {
         }
         let view = lw::View { width: 550, height: 348, search_shown: true, search: Field::new("Search"), ..Default::default() };
         LibState {
+            searches: 0,
             view,
             hots: Vec::new(),
             sources: Vec::new(),
@@ -163,94 +169,104 @@ impl App {
             return;
         }
         for r in replies {
-            match r {
-                Reply::Sources(s) => {
-                    self.lib.sources = s;
-                    self.lib_tree();
-                }
-                Reply::Listing { key, result } => {
-                    self.lib.loading = false;
-                    match result {
-                        Ok(l) => {
-                            let play_now = self.pending_stream && !l.items.is_empty() && l.items.iter().all(|i| i.live || i.url.is_some());
-                            self.pending_stream = false;
-                            let items = l.items.clone();
-                            self.lib.cache.insert(key.clone(), l);
-                            if self.lib.page.key() == key {
-                                self.lib_show();
-                            }
-                            if play_now {
-                                self.lib_send(items, false);
-                            }
+            self.lib_reply(r);
+        }
+        self.mark(Kind::Library);
+    }
+
+    pub(crate) fn lib_reply(&mut self, r: Reply) {
+        match r {
+            Reply::Sources(s) => {
+                self.lib.sources = s;
+                self.lib_tree();
+            }
+            Reply::Listing { key, result } => {
+                // A search carries its number: one asked before the
+                // latest says nothing any more.
+                let (key, link) = match key.split_once(SEARCH) {
+                    Some((_, n)) if n != self.lib.searches.to_string() => return,
+                    Some((k, _)) => (k.to_owned(), std::mem::take(&mut self.pending_stream)),
+                    None => (key, false),
+                };
+                self.lib.loading = false;
+                match result {
+                    Ok(l) => {
+                        let play_now = link && !l.items.is_empty() && l.items.iter().all(|i| i.live || i.url.is_some());
+                        let items = l.items.clone();
+                        self.lib.cache.insert(key.clone(), l);
+                        if self.lib.page.key() == key {
+                            self.lib_show();
                         }
-                        Err(e) => {
-                            if self.lib.page.key() == key {
-                                self.lib.items.clear();
-                                self.lib.hint = Some(e.clone());
-                                self.lib_rows();
-                            }
-                            self.last_error = Some(e.clone());
-                            self.lib.view.status = e;
-                        }
-                    }
-                }
-                Reply::Config(c) => {
-                    if let Some(k) = c["soundcloud"]["profile"].as_str() {
-                        self.lib_field_default("sc_profile", k);
-                    }
-                    // Still looking for DLNA servers: look at the list again shortly.
-                    if c["dlnaSearching"] == true && self.pending_refresh.is_none() {
-                        self.pending_refresh = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
-                    }
-                    self.lib.config = c;
-                    if self.lib.page == Page::Settings {
-                        self.lib_form();
-                    }
-                    self.lib_tree();
-                }
-                Reply::Message(m) => {
-                    self.lib.view.status = m.clone();
-                    self.main.message = None;
-                    // The settings form covers the status line, or the library is
-                    // closed (Add to Favorites from the playlist): say it in the display.
-                    let lib_hidden = !self.wins.get(&Kind::Library).is_some_and(|w| w.visible);
-                    if (self.lib.page == Page::Settings || lib_hidden) && !m.is_empty() {
-                        self.say(&m);
-                    }
-                    // Favourites and subscriptions changed: reload them.
-                    self.lib.cache.retain(|k, _| !(k.ends_with("favorites") || k.ends_with("subscriptions")));
-                    if let Page::List { node, .. } = &self.lib.page {
-                        if node == "favorites" || node == "subscriptions" {
-                            let p = self.lib.page.clone();
-                            self.lib_open(p, false);
+                        if play_now {
+                            self.lib_send(items, false);
                         }
                     }
-                }
-                Reply::Skin(Ok(path)) => {
-                    let name = gamp_core::skin_museum::name(&path.file_name().unwrap_or_default().to_string_lossy());
-                    self.load_skin(Some(path));
-                    self.say_f("SKIN: {}", &[&name.to_uppercase()]);
-                }
-                Reply::Skin(Err(e)) => self.say(&e.to_uppercase()),
-                Reply::Scan(s) => {
-                    let scanning = s.scanning;
-                    // Follow a running scan once a second.
-                    self.pending_scan = scanning.then(|| std::time::Instant::now() + std::time::Duration::from_secs(1));
-                    self.lib.scan = Some(s);
-                    if !scanning {
-                        self.lib.cache.retain(|k, _| !k.starts_with("local"));
-                        if matches!(&self.lib.page, Page::List { sid, .. } if sid == "local") {
-                            let p = self.lib.page.clone();
-                            self.lib_open(p, false);
+                    Err(e) => {
+                        if self.lib.page.key() == key {
+                            self.lib.items.clear();
+                            self.lib.hint = Some(e.clone());
+                            self.lib_rows();
                         }
-                    }
-                    if self.lib.page == Page::Settings {
-                        self.lib_form();
+                        self.last_error = Some(e.clone());
+                        self.lib.view.status = e;
                     }
                 }
             }
+            Reply::Config(c) => {
+                if let Some(k) = c["soundcloud"]["profile"].as_str() {
+                    self.lib_field_default("sc_profile", k);
+                }
+                // Still looking for DLNA servers: look at the list again shortly.
+                if c["dlnaSearching"] == true && self.pending_refresh.is_none() {
+                    self.pending_refresh = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                }
+                self.lib.config = c;
+                if self.lib.page == Page::Settings {
+                    self.lib_form();
+                }
+                self.lib_tree();
+            }
+            Reply::Message(m) => {
+                self.lib.view.status = m.clone();
+                self.main.message = None;
+                // The settings form covers the status line, or the library is
+                // closed (Add to Favorites from the playlist): say it in the display.
+                let lib_hidden = !self.wins.get(&Kind::Library).is_some_and(|w| w.visible);
+                if (self.lib.page == Page::Settings || lib_hidden) && !m.is_empty() {
+                    self.say(&m);
+                }
+                // Favourites and subscriptions changed: reload them.
+                self.lib.cache.retain(|k, _| !(k.ends_with("favorites") || k.ends_with("subscriptions")));
+                if let Page::List { node, .. } = &self.lib.page {
+                    if node == "favorites" || node == "subscriptions" {
+                        let p = self.lib.page.clone();
+                        self.lib_open(p, false);
+                    }
+                }
+            }
+            Reply::Skin(Ok(path)) => {
+                let name = gamp_core::skin_museum::name(&path.file_name().unwrap_or_default().to_string_lossy());
+                self.load_skin(Some(path));
+                self.say_f("SKIN: {}", &[&name.to_uppercase()]);
+            }
+            Reply::Skin(Err(e)) => self.say(&e.to_uppercase()),
+            Reply::Scan(s) => {
+                let scanning = s.scanning;
+                // Follow a running scan once a second.
+                self.pending_scan = scanning.then(|| std::time::Instant::now() + std::time::Duration::from_secs(1));
+                self.lib.scan = Some(s);
+                if !scanning {
+                    self.lib.cache.retain(|k, _| !k.starts_with("local"));
+                    if matches!(&self.lib.page, Page::List { sid, .. } if sid == "local") {
+                        let p = self.lib.page.clone();
+                        self.lib_open(p, false);
+                    }
+                }
+                if self.lib.page == Page::Settings {
+                    self.lib_form();
+                }
+            }
         }
-        self.mark(Kind::Library);
     }
 
     fn lib_field_default(&mut self, id: &str, value: &str) {
@@ -428,8 +444,11 @@ impl App {
             items.retain(|i| format!("{} {} {} {}", i.artist, i.title, i.album, i.info).to_lowercase().contains(&f));
         }
         if let Some((col, asc)) = self.lib.sort {
+            // (Once, not per row: finding the columns looks through the whole list.)
+            let columns = self.lib_columns(&l.items);
+            let by = columns.get(col).map(|c| c.0.as_str());
             let key = |i: &Item| -> String {
-                match self.lib_columns(&l.items).get(col).map(|c| c.0.as_str()) {
+                match by {
                     Some("Artist" | "Genre") => i.artist.to_lowercase(),
                     Some("Album" | "Format") => i.album.to_lowercase(),
                     Some("Length") => format!("{:010}", i.duration.unwrap_or(0.0) as u64),
@@ -440,10 +459,22 @@ impl App {
                     _ => i.title.to_lowercase(),
                 }
             };
-            items.sort_by_key(|i| key(i));
+            items.sort_by_cached_key(key);
             if !asc {
                 items.reverse();
             }
+        }
+        // What was picked stays picked, wherever its row is now.
+        let table = &mut self.lib.view.table;
+        if !table.selected.is_empty() {
+            let at = |row: usize| self.lib.items.get(row).and_then(|old| items.iter().position(|i| i.id == old.id));
+            self.lib.anchor = self.lib.anchor.and_then(at);
+            table.selected = if table.selected.len() == 1 {
+                table.selected.iter().filter_map(|row| at(*row)).collect()
+            } else {
+                let ids: std::collections::HashSet<&str> = table.selected.iter().filter_map(|row| Some(self.lib.items.get(*row)?.id.as_str())).collect();
+                items.iter().enumerate().filter(|(_, i)| ids.contains(i.id.as_str())).map(|(n, _)| n).collect()
+            };
         }
         self.lib.items = items;
         self.lib_rows();
@@ -893,7 +924,7 @@ impl App {
                     if n == 0 {
                         return true;
                     }
-                    let at = self.lib.anchor.unwrap_or(0) as isize + if *d == NamedKey::ArrowDown { 1 } else { -1 };
+                    let at = self.lib.anchor.map_or(if *d == NamedKey::ArrowDown { 0 } else { n as isize - 1 }, |a| a as isize + if *d == NamedKey::ArrowDown { 1 } else { -1 });
                     let i = at.clamp(0, n as isize - 1) as usize;
                     self.lib.view.table.selected = BTreeSet::from([i]);
                     self.lib.anchor = Some(i);
@@ -923,9 +954,14 @@ impl App {
             Key::Named(NamedKey::Escape) => self.lib_focus(None),
             Key::Named(NamedKey::Tab) => {
                 // Next field in the form.
-                let order = ["srv_name", "srv_url", "srv_user", "srv_pass", "srv_otp"];
+                // Those this kind of server has: what's typed must be seen.
+                let shown = self.lib.view.form.iter().flatten().flat_map(|w| match w {
+                    W::Row(r) => r.iter().collect::<Vec<_>>(),
+                    w => vec![w],
+                });
+                let order: Vec<String> = shown.filter_map(|w| if let W::Field(id, _) = w { id.starts_with("srv_").then(|| id.clone()) } else { None }).collect();
                 if let Some(i) = order.iter().position(|o| *o == focus) {
-                    self.lib_focus(Some(order[(i + 1) % order.len()].into()));
+                    self.lib_focus(Some(order[(i + 1) % order.len()].clone()));
                 }
             }
             Key::Named(NamedKey::Backspace) => {
@@ -1027,12 +1063,13 @@ impl App {
                         return;
                     }
                     self.lib.loading = true;
+                    self.lib.searches += 1;
                     self.lib.view.status = "Searching…".into();
                     self.lib.cache.remove(&self.lib.page.key());
                     self.lib.items.clear();
                     self.lib_rows();
                     if let Some(b) = &self.backend {
-                        b.search(self.lib.page.key(), sid.clone(), q.clone());
+                        b.search(format!("{}{SEARCH}{}", self.lib.page.key(), self.lib.searches), sid.clone(), q.clone());
                     }
                     // A pasted stream address or SoundCloud link plays straight away.
                     let link = q.starts_with("http://") || q.starts_with("https://");

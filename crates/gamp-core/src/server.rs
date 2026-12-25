@@ -35,7 +35,6 @@ pub fn router(port: u16, page: Router) -> Router {
     let dbx2 = dbx.clone();
     Router::new()
         .route("/api/config", get(move || get_config(dbx.clone())).post(move |b| post_config(b, dbx2.clone())))
-        .route("/api/browse", get(browse))
         .route("/api/library", get(library_list))
         .route("/api/library/status", get(|| async { Json(library::status().await) }))
         .route("/api/library/rescan", post(|| async { Json(library::rescan().await) }))
@@ -144,7 +143,11 @@ async fn own_pages_only(own: String, port: u16, req: Request, next: Next) -> Res
         let named = |h: header::HeaderName| req.headers().get(h).map(|v| v.to_str().unwrap_or("?"));
         named(header::HOST).is_some_and(|h| h == format!("{HOST}:{port}") || h == format!("localhost:{port}")) && named(header::ORIGIN).is_none_or(|o| o == own)
     };
-    if !ours {
+    // A link or a picture on a page names no origin, but the browser says it
+    // came from another site. Only the end of a sign-in does so rightly.
+    let from_afar = req.headers().get("sec-fetch-site").is_some_and(|v| v == "cross-site");
+    let inside = ["/api/", "/media/", "/skins/", "/auth/"].iter().any(|p| req.uri().path().starts_with(p));
+    if !ours || (from_afar && inside) {
         return err(StatusCode::FORBIDDEN, "Forbidden origin").into_response();
     }
     next.run(req).await
@@ -164,10 +167,10 @@ async fn public_config(dropbox_redirect: String) -> Value {
     json!({
         "platform": std::env::consts::OS,
         "shell": crate::shell::shell(),
-        "folders": c.folders,
+        "folders": c.folders.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>(),
         "spotify": { "connected": spotify::connected().await },
         "soundcloud": { "profile": c.soundcloud_profile },
-        "cloud": crate::cloud::folders().iter().map(|f| json!({ "name": f.name, "path": f.path })).collect::<Vec<_>>(),
+        "cloud": crate::cloud::folders().iter().map(|f| json!({ "name": f.name, "path": f.path.to_string_lossy() })).collect::<Vec<_>>(),
         "dropbox": { "key": c.dropbox_key, "builtIn": !sources::dropbox::APP_KEY.is_empty(), "redirectUri": dropbox_redirect },
         "dlnaSearching": sources::dlna::searching(),
     })
@@ -231,64 +234,6 @@ fn expand_home(p: &str) -> PathBuf {
 }
 
 // ---- folder picker ----------------------------------------------------
-
-/// Starting places: your home and Music folders, and wherever this system
-/// puts drives and network shares.
-fn roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if cfg!(target_os = "ios") {
-        // The app's Documents folder, which the Files app can fill.
-        roots.extend(store::documents_dir().map(Path::to_path_buf));
-        return roots;
-    }
-    roots.push(home());
-    roots.push(home().join("Music"));
-    if cfg!(target_os = "macos") {
-        roots.extend(subdirs(Path::new("/Volumes")));
-    } else if cfg!(windows) {
-        for letter in b'A'..=b'Z' {
-            let d = PathBuf::from(format!("{}:\\", letter as char));
-            if d.exists() {
-                roots.push(d);
-            }
-        }
-    } else {
-        for base in ["/mnt", "/media", "/run/media"] {
-            roots.extend(subdirs(Path::new(base)));
-        }
-    }
-    roots.into_iter().filter(|p| p.exists()).collect()
-}
-
-fn subdirs(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut out: Vec<PathBuf> = rd
-        .flatten()
-        .filter(|e| e.file_type().map(|t| t.is_dir() || t.is_symlink()).unwrap_or(false))
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            !(n.starts_with('.') || n.starts_with('@') || n.starts_with('#') || n.starts_with('$'))
-        })
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    out.sort_by_key(|p| p.to_string_lossy().to_lowercase());
-    out
-}
-
-async fn browse(Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>, ApiError> {
-    let Some(dir) = q.get("path").filter(|p| !p.is_empty()) else {
-        return Ok(Json(json!({ "path": null, "dirs": roots() })));
-    };
-    let dir = PathBuf::from(dir);
-    if !dir.is_dir() {
-        return Err(err(StatusCode::BAD_REQUEST, format!("Can't open {}", dir.display())));
-    }
-    let parent = dir.parent().map(Path::to_path_buf);
-    let d = dir.clone();
-    let dirs = tokio::task::spawn_blocking(move || subdirs(&d)).await?;
-    Ok(Json(json!({ "path": dir, "parent": parent, "dirs": dirs })))
-}
 
 /// Mounts a network share the system's own way (on a Mac, Finder asks
 /// for the password and the share appears under /Volumes).
@@ -455,6 +400,12 @@ mod tests {
             }
             r.send().await.unwrap().status().as_u16()
         };
+        let linked = |path: &'static str| async move {
+            let r = reqwest::Client::new().get(format!("{}{path}", origin(port))).header("Sec-Fetch-Site", "cross-site");
+            r.send().await.unwrap().status().as_u16()
+        };
+        assert_eq!((linked("/media/test-tone.wav").await, linked("/api/library").await), (403, 403));
+        assert_eq!(linked("/signed-in.html").await, 404, "the end of a sign-in gets through (this server has no pages)");
         let own = format!("{HOST}:{port}");
         assert_eq!(ask(own.clone(), None).await, 200);
         assert_eq!(ask(own.clone(), Some(origin(port))).await, 200);

@@ -33,8 +33,106 @@ pub fn data_dir() -> &'static Path {
 }
 
 pub async fn read_json<T: DeserializeOwned>(name: &str) -> Option<T> {
-    let bytes = tokio::fs::read(data_dir().join(name)).await.ok()?;
-    serde_json::from_slice(&bytes).ok()
+    read_kept(&data_dir().join(name))
+}
+
+/// Reads a settings file. None when there is none; one that can't be read or
+/// understood is moved aside as `….bad` first, because the next save would
+/// put an almost empty one in its place.
+pub fn read_kept<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let mut tries = 0;
+    let why = loop {
+        match std::fs::read(path) {
+            Ok(b) => match serde_json::from_slice(&b) {
+                Ok(v) => return Some(v),
+                Err(e) => break e.to_string(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            // Another program (a virus scanner, a backup) may hold it for a moment.
+            Err(_) if tries < 5 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => break e.to_string(),
+        }
+    };
+    let mut bad = path.as_os_str().to_owned();
+    bad.push(".bad");
+    log::warn!("{} can't be read ({why}); kept as {}", path.display(), Path::new(&bad).display());
+    let _ = std::fs::rename(path, &bad);
+    None
+}
+
+/// Writes a file beside the old one and then swaps them, so a full drive or a
+/// crash in the middle leaves the old one as it was.
+pub fn write_beside(path: &Path, bytes: &[u8], secret: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let _ = std::fs::remove_file(&tmp);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    if secret {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = secret;
+    let saved = o.open(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    let saved = saved.and_then(|_| std::fs::rename(&tmp, path));
+    if saved.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    saved
+}
+
+/// Paths in settings files. Linux allows file names that aren't valid text
+/// (old collections have them), and one of those must not keep everything
+/// else from being saved: it's written as a NUL, which no path has, and its bytes.
+pub mod paths {
+    use std::path::{Path, PathBuf};
+
+    pub fn text(p: &Path) -> String {
+        match p.to_str() {
+            Some(s) => s.to_owned(),
+            #[cfg(unix)]
+            None => format!("\0{}", hex::encode(std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()))),
+            #[cfg(not(unix))]
+            None => p.to_string_lossy().into_owned(),
+        }
+    }
+
+    pub fn path(s: &str) -> PathBuf {
+        #[cfg(unix)]
+        if let Some(b) = s.strip_prefix('\0').and_then(|h| hex::decode(h).ok()) {
+            return PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b));
+        }
+        PathBuf::from(s)
+    }
+
+    /// For `#[serde(with)]`: one path, a path that may be missing, several.
+    macro_rules! with {
+        ($name:ident, $t:ty, $as:ty, $to:expr, $from:expr) => {
+            pub mod $name {
+                use super::*;
+                pub fn serialize<S: serde::Serializer>(v: &$t, s: S) -> Result<S::Ok, S::Error> {
+                    let to: fn(&$t) -> $as = $to;
+                    serde::Serialize::serialize(&to(v), s)
+                }
+                pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<$t, D::Error> {
+                    let from: fn($as) -> $t = $from;
+                    <$as as serde::Deserialize>::deserialize(d).map(from)
+                }
+            }
+        };
+    }
+    with!(one, PathBuf, String, |v| text(v), |s| path(&s));
+    with!(opt, Option<PathBuf>, Option<String>, |v| v.as_deref().map(text), |s| s.as_deref().map(path));
+    with!(many, Vec<PathBuf>, Vec<String>, |v| v.iter().map(|p| text(p)).collect(), |s| s.iter().map(|p| path(p)).collect());
 }
 
 pub async fn write_json<T: Serialize>(name: &str, value: &T, secret: bool) -> anyhow::Result<()> {
@@ -73,6 +171,7 @@ async fn create(path: &Path, secret: bool) -> std::io::Result<tokio::fs::File> {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    #[serde(with = "paths::many")]
     pub folders: Vec<PathBuf>,
     /// Your SoundCloud profile link: its public likes and playlists show.
     pub soundcloud_profile: String,
@@ -111,6 +210,54 @@ pub async fn save_config(next: Config) -> anyhow::Result<()> {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::path::Path;
+
+    /// A settings file that is damaged stays to be repaired, instead of being
+    /// written over with an almost empty one.
+    #[test]
+    fn a_damaged_file_is_kept() {
+        let path = std::env::temp_dir().join(format!("gamp-damaged-{}.json", std::process::id()));
+        std::fs::write(&path, b"[\"a\", \"b").unwrap();
+        assert_eq!(super::read_kept::<Vec<String>>(&path), None);
+        super::write_beside(&path, b"[\"c\"]", false).unwrap();
+        assert_eq!(super::read_kept::<Vec<String>>(&path), Some(vec!["c".into()]));
+        let bad = path.with_extension("json.bad");
+        assert_eq!(std::fs::read(&bad).unwrap(), b"[\"a\", \"b");
+        // Nothing there is nothing to keep.
+        let _ = (std::fs::remove_file(&path), std::fs::remove_file(&bad));
+        assert_eq!(super::read_kept::<Vec<String>>(&path), None);
+        assert!(!bad.exists());
+    }
+
+    /// A drive that takes no more (here: a folder that can't be written in)
+    /// leaves what was there.
+    #[test]
+    fn a_save_that_fails_leaves_the_old_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("gamp-full-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("places.json");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = super::write_beside(&path, b"new", false);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(r.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn any_file_name_can_be_saved() {
+        use super::paths::{path, text};
+        use std::os::unix::ffi::OsStrExt;
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/m/caf\xe9.mp3"));
+        assert_eq!(path(&text(odd)), odd);
+        assert_eq!(text(Path::new("/m/café.mp3")), "/m/café.mp3");
+        let c = super::Config { folders: vec![odd.into()], ..Default::default() };
+        let back: super::Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        assert_eq!(back.folders, c.folders);
+    }
+
     #[tokio::test]
     async fn a_secret_file_is_never_readable_by_others() {
         use std::os::unix::fs::PermissionsExt;

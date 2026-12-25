@@ -30,6 +30,21 @@ pub enum UserEvent {
     Remote { cmd: String, args: serde_json::Value, mcp: bool, reply: tokio::sync::oneshot::Sender<Result<serde_json::Value, String>> },
 }
 
+static WAKE: std::sync::OnceLock<EventLoopProxy<UserEvent>> = std::sync::OnceLock::new();
+
+/// Lets `wake` reach the window thread.
+pub fn wake_through(proxy: EventLoopProxy<UserEvent>) {
+    let _ = WAKE.set(proxy);
+}
+
+/// Something came in on another thread: the window thread, asleep while
+/// nothing plays, has a look.
+pub fn wake() {
+    if let Some(p) = WAKE.get() {
+        let _ = p.send_event(UserEvent::Wake);
+    }
+}
+
 pub enum Reply {
     Sources(Vec<Source>),
     Listing { key: String, result: Result<Listing, String> },
@@ -41,7 +56,7 @@ pub enum Reply {
 }
 
 pub struct Backend {
-    rt: tokio::runtime::Runtime,
+    rt: std::mem::ManuallyDrop<tokio::runtime::Runtime>,
     pub port: u16,
     tx: mpsc::Sender<Reply>,
     pub rx: mpsc::Receiver<Reply>,
@@ -52,6 +67,15 @@ fn page(proxy: Option<EventLoopProxy<UserEvent>>) -> axum::Router {
     crate::remote::route(proxy)
         .route("/signed-in.html", axum::routing::get(|| async { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], SIGNED_IN).into_response() }))
         .fallback(|| async { ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "Gamp is running.").into_response() })
+}
+
+impl Drop for Backend {
+    /// Dropped the plain way, the runtime waits for a library scan to finish,
+    /// which can take minutes on a network drive.
+    fn drop(&mut self) {
+        // Taken once, here, and not used after.
+        unsafe { std::mem::ManuallyDrop::take(&mut self.rt) }.shutdown_background();
+    }
 }
 
 impl Backend {
@@ -69,7 +93,7 @@ impl Backend {
         let routes = page(proxy.clone());
         let port = rt.block_on(async move { gamp_core::start_server(data, None, routes).await })?;
         let (tx, rx) = mpsc::channel();
-        Ok(Backend { rt, port, tx, rx, proxy })
+        Ok(Backend { rt: std::mem::ManuallyDrop::new(rt), port, tx, rx, proxy })
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -220,5 +244,25 @@ pub fn open_in_browser(url: &str) {
     let r = std::process::Command::new("xdg-open").arg(url).spawn();
     if let Err(e) = r {
         log::warn!("couldn't open the browser: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Closing Gamp doesn't wait for a library scan.
+    #[test]
+    fn closing_does_not_wait_for_background_work() {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        rt.spawn_blocking(move || {
+            let _ = tx.send(());
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        });
+        rx.recv().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let b = super::Backend { rt: std::mem::ManuallyDrop::new(rt), port: 0, tx, rx, proxy: None };
+        let t = std::time::Instant::now();
+        drop(b);
+        assert!(t.elapsed().as_secs() < 1, "{:?}", t.elapsed());
     }
 }

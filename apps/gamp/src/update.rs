@@ -281,7 +281,9 @@ fn unpack(dmg: &Path) -> Result<PathBuf, Msg> {
 const WINDOWS: &str = "$p = Get-Process -Id $env:GAMP_PID -ErrorAction SilentlyContinue; if ($p) { $p.WaitForExit() }; Start-Process -Wait -FilePath $env:GAMP_FILE -ArgumentList '/S'; Start-Process -FilePath $env:GAMP_APP; Remove-Item -LiteralPath $env:GAMP_FILE; Remove-Item -LiteralPath (Split-Path $env:GAMP_FILE)";
 
 const APPIMAGE: &str = r#"while kill -0 "$GAMP_PID" 2>/dev/null; do sleep 0.3; done
-chmod +x "$GAMP_FILE" && mv -f "$GAMP_FILE" "$GAMP_APP"; "$GAMP_APP" &"#;
+# Beside the old one first (often another drive), so a full one leaves Gamp as it was.
+if chmod +x "$GAMP_FILE" && cp "$GAMP_FILE" "$GAMP_APP.new" && mv -f "$GAMP_APP.new" "$GAMP_APP"; then rm -f "$GAMP_FILE"; else rm -f "$GAMP_APP.new"; fi
+"$GAMP_APP" &"#;
 
 fn finish(mut shell: std::process::Command, file: &Path, app: &Path) -> std::io::Result<std::process::Child> {
     shell.env("GAMP_PID", std::process::id().to_string()).env("GAMP_FILE", file).env("GAMP_APP", app).spawn()
@@ -326,6 +328,7 @@ impl App {
         self.update_rx = Some(rx);
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Checked(check(), said));
+            crate::backend::wake();
         });
     }
 

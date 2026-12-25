@@ -20,6 +20,8 @@ pub struct Shared {
     pub frames_read: AtomicU64,
     /// Times the sound wasn't ready when the device wanted it.
     pub underruns: AtomicU64,
+    /// Times the output was opened again, or moved to another device.
+    pub reconnected: AtomicU64,
     /// The music ran out in the middle: silent until the decoder has a few
     /// seconds ready again. Playing each bit as it trickles in would tremble.
     pub refilling: AtomicBool,
@@ -47,6 +49,7 @@ impl Shared {
             flush: AtomicBool::new(false),
             frames_read: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
+            reconnected: AtomicU64::new(0),
             refilling: AtomicBool::new(false),
             silent: AtomicBool::new(false),
             late: [const { AtomicU64::new(0) }; LATE_KEPT],
@@ -335,6 +338,9 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
                     if e.kind() == cpal::ErrorKind::Xrun && !cfg!(target_os = "linux") {
                         shared.underruns.fetch_add(1, Ordering::Relaxed);
                     }
+                    if e.kind() == cpal::ErrorKind::DeviceChanged {
+                        shared.reconnected.fetch_add(1, Ordering::Relaxed);
+                    }
                     if is_lost(e.kind()) {
                         lost.store(true, Ordering::Release);
                     }
@@ -414,6 +420,7 @@ fn keep_open(mut out: Opened, tap: &Arc<Mutex<Tap>>, shared: &Shared) -> ! {
                 Ok(new) => {
                     log::info!("audio output: opened again");
                     told = false;
+                    shared.reconnected.fetch_add(1, Ordering::Relaxed);
                     // The old one goes only now that the new one plays.
                     out = new;
                     on = true;

@@ -170,6 +170,12 @@ pub struct App {
     pub(crate) skin_path: Option<PathBuf>,
     /// A pasted radio address: play it when the search answers.
     pub(crate) pending_stream: bool,
+    /// The song the station says it plays.
+    station: Option<String>,
+    /// The session couldn't be saved last time.
+    pub(crate) save_failed: bool,
+    /// When files last came from another start of Gamp (see `remote`).
+    pub(crate) batch: Option<Instant>,
     /// When to refresh the source list (after a DLNA search).
     pub(crate) pending_refresh: Option<Instant>,
     /// When to ask how a folder scan is going.
@@ -321,6 +327,9 @@ impl App {
             drop: Default::default(),
             skin_path: None,
             pending_stream: false,
+            station: None,
+            save_failed: false,
+            batch: None,
             pending_refresh: None,
             pending_scan: None,
             resume: None,
@@ -359,7 +368,7 @@ impl App {
         self.size
     }
 
-    fn logical_size(&self, k: Kind) -> LogicalSize<u32> {
+    pub(crate) fn logical_size(&self, k: Kind) -> LogicalSize<u32> {
         let z = self.zoom();
         let (w, h) = match k {
             Kind::Main => (main_window::WIDTH, if self.main.shade { main_window::SHADE_HEIGHT } else { main_window::HEIGHT }),
@@ -851,6 +860,8 @@ impl App {
 
     pub(crate) fn load_current(&mut self, play: bool) {
         let Some(entry) = self.playlist.current().cloned() else { return };
+        gamp_core::sources::icy::forget();
+        self.station = None;
         // The list follows the track that plays, as Winamp's did.
         self.pl.reveal(self.playlist.current);
         self.mark(Kind::Playlist);
@@ -946,7 +957,8 @@ impl App {
         self.main.title = match self.playlist.current() {
             Some(e) => {
                 let len = e.duration.map(|d| format!(" ({})", clock(d))).unwrap_or_default();
-                format!("{}. {}{}", self.playlist.current + 1, e.display(), len)
+                let on_air = self.station.as_ref().filter(|_| e.live).map(|t| format!(" - {t}")).unwrap_or_default();
+                format!("{}. {}{}{}", self.playlist.current + 1, e.display(), on_air, len)
             }
             None => "GAMP".into(),
         };
@@ -1448,6 +1460,12 @@ impl App {
         };
         // The next part of a file playing on: it becomes the current row.
         let part = self.heard_part(&s);
+        // "Stop after current track", and the file goes on with its next part.
+        if self.stop_after && state == PlayState::Playing && part.is_some_and(|(i, _)| i != self.playlist.current) {
+            self.stop_after = false;
+            self.stop();
+            return self.say("STOPPED AFTER THE TRACK");
+        }
         if let Some((i, _)) = part.filter(|(i, _)| *i != self.playlist.current && state != PlayState::Stopped) {
             self.playlist.current = i;
             self.update_title();
@@ -1467,6 +1485,13 @@ impl App {
         self.main.state = state;
         self.main.elapsed = elapsed;
         self.long_tick(&s);
+        if state == PlayState::Playing && self.playlist.current().is_some_and(|e| e.live) {
+            let now = gamp_core::sources::icy::title();
+            if now.is_some() && now != self.station {
+                self.station = now;
+                self.update_title();
+            }
+        }
         if state == PlayState::Playing {
             self.reopened = false;
         }
@@ -1684,7 +1709,8 @@ impl App {
     }
 
     pub fn busy(&self) -> bool {
-        self.save_due.is_some() || self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some()
+        // An update on its way, or a stream being connected: nobody has to touch Gamp for it to go on.
+        self.update_coming || self.main.message.as_ref().is_some_and(|m| m.starts_with(tm(CONNECTING))) || self.save_due.is_some() || self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some()
     }
 
     // ---- pointer --------------------------------------------------------
@@ -1914,6 +1940,7 @@ impl App {
             }
             Control::Shade => self.toggle_shade(Kind::Main),
             Control::Clutter('d') => self.toggle_double(),
+            Control::Clutter('i') => self.info_show_selected(),
             Control::Clutter('a') => self.toggle_on_top(),
             Control::Clutter('o') => {
                 let at = self.win(Kind::Main).map(Win::global_cursor).unwrap_or_default();
@@ -1981,7 +2008,7 @@ impl App {
                 self.eq.on = !self.eq.on;
                 self.apply_eq();
             }
-            eq_window::Control::Auto => self.eq.auto = !self.eq.auto,
+            eq_window::Control::Auto => self.say("NO AUTOMATIC PRESETS IN GAMP"),
             eq_window::Control::Close => self.toggle_window(Kind::Eq),
             eq_window::Control::Shade => self.toggle_shade(Kind::Eq),
             _ => {}
@@ -2347,7 +2374,7 @@ impl App {
 
     fn playlist_saved(&mut self, path: PathBuf) {
         let path = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u8")) { path } else { path.with_extension("m3u8") };
-        match std::fs::write(&path, self.m3u()) {
+        match gamp_core::store::write_beside(&path, self.m3u().as_bytes(), false) {
             Ok(()) => self.say_f("SAVED PLAYLIST: {}", &[&path.file_stem().unwrap_or_default().to_string_lossy()]),
             Err(e) => self.say_f("CAN'T SAVE: {}", &[&e]),
         }
@@ -3327,8 +3354,30 @@ mod tests {
         let q = app.remote("queue", &serde_json::json!({}), false).unwrap();
         assert_eq!(q["rows"].as_array().unwrap().len(), 3);
         assert!(q["rows"][2].get("file").is_none() && !q.to_string().contains("/media/"), "{q}");
+        app.remote("add", &serde_json::json!({ "items": ["https://ann:secret@example.com/live?token=abc"] }), false).unwrap();
+        let q = app.remote("queue", &serde_json::json!({}), false).unwrap();
+        assert_eq!(q["rows"][3]["title"], "example.com");
+        assert!(!q.to_string().contains("secret") && !q.to_string().contains("abc"), "{q}");
+        app.playlist.entries.pop();
+        // Playing already: Play leaves it playing.
+        settle(&mut app);
+        for _ in 0..2 {
+            app.remote("play", &serde_json::json!({}), false).unwrap();
+            settle(&mut app);
+            assert_eq!(app.player.status().state, State::Playing);
+        }
         assert!(app.remote("open", &serde_json::json!({ "items": ["/no/such/file.mp3"] }), false).is_err());
         assert_eq!(app.remote("skin", &serde_json::json!({ "name": "default" }), false).unwrap()["skin"], "GAMP Classic");
+        // Several files opened together come from a Gamp each, one after another.
+        for (i, n) in [1, 2, 1].into_iter().enumerate() {
+            if i == 2 {
+                app.batch = Instant::now().checked_sub(Duration::from_secs(5));
+            }
+            app.remote("open", &serde_json::json!({ "items": [dir.join(format!("{:02} Song {}.wav", i % 2 + 1, i % 2)).to_string_lossy()], "batch": true }), false).unwrap();
+            assert_eq!(app.playlist.entries.len(), n, "file {i}");
+        }
+        app.remote("open", &files, false).unwrap();
+        app.remote("add", &serde_json::json!({ "items": ["https://example.com/stream"] }), false).unwrap();
         // Assistants wait for the person to let them in.
         assert!(app.remote("status", &serde_json::json!({}), true).unwrap_err().contains("Let AI assistants"));
         app.menu_action("mcp", None);
@@ -3697,6 +3746,16 @@ mod tests {
         settle(&mut app);
         let s = app.player.status();
         assert!(s.position >= 1.0 && s.position < 1.9, "{}", s.position);
+        // "Stop after current track" means this one, though the file goes on.
+        app.play_index(0);
+        app.stop_after = true;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline && app.stop_after {
+            app.tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        settle(&mut app);
+        assert_eq!((app.playlist.current, app.main.state), (0, PlayState::Stopped));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3717,7 +3776,7 @@ mod tests {
         app.play_index(0);
         settle(&mut app);
         // Book seconds heard in two seconds, at 1x and then at 2x.
-        let mut heard = |app: &mut App| {
+        let heard = |app: &mut App| {
             let (a, t) = (app.player.status().position, Instant::now());
             while t.elapsed() < Duration::from_secs(2) {
                 app.tick();
@@ -3739,6 +3798,111 @@ mod tests {
         }
         assert_eq!(app.playlist.current, 1);
         assert!(app.main.elapsed < 2.0, "{}", app.main.elapsed);
+    }
+
+    /// A link that leads nowhere must not make the next list that comes in
+    /// replace the playlist.
+    #[test]
+    fn a_link_that_fails_leaves_the_playlist_alone() {
+        let dir = songs("deadlink", 2, 1);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], true);
+        let page = |title: &str| crate::library::Page::Search { sid: title.into(), title: title.into() };
+        let list = || gamp_core::sources::Listing { items: vec![gamp_core::sources::Item { url: Some("/media/local/1".into()), ..gamp_core::sources::Item::track("1", "Other") }], ..Default::default() };
+        app.lib_open(page("soundcloud"), true);
+        app.lib.view.search.value = "https://soundcloud.com/gone/gone".into();
+        app.lib_submit("search");
+        assert!(app.pending_stream);
+        let key = app.lib.page.key();
+        // An older list, then the link's own answer: gone. Then another list.
+        app.lib_reply(crate::backend::Reply::Listing { key: "local\u{1f}tracks".into(), result: Ok(list()) });
+        app.lib_reply(crate::backend::Reply::Listing { key: format!("{key}\u{1f}#1"), result: Err("gone".into()) });
+        app.lib_reply(crate::backend::Reply::Listing { key: "local\u{1f}tracks".into(), result: Ok(list()) });
+        assert_eq!(app.playlist.entries.len(), 2, "the playlist was replaced");
+        assert!(app.playlist.entries.iter().all(|e| e.url.is_none()));
+        // The link's own answer does play; one to a search before it doesn't.
+        app.lib.view.search.value = "https://soundcloud.com/there/song".into();
+        app.lib_submit("search");
+        app.lib_reply(crate::backend::Reply::Listing { key: format!("{key}\u{1f}#1"), result: Ok(list()) });
+        assert_eq!(app.playlist.entries.len(), 2);
+        app.lib_reply(crate::backend::Reply::Listing { key: format!("{key}\u{1f}#2"), result: Ok(list()) });
+        assert_eq!(app.playlist.entries.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The song picked stays picked when the list is sorted, and a big list sorts at once.
+    #[test]
+    fn sorting_keeps_the_pick_and_is_quick() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.lib_open(crate::library::Page::List { sid: "local".into(), node: "tracks".into(), title: "Audio".into() }, true);
+        let n = 20_000;
+        let items = (0..n).map(|i| gamp_core::sources::Item::track(format!("{i}"), format!("Song {:05}", n - i))).collect();
+        app.lib.cache.insert(app.lib.page.key(), gamp_core::sources::Listing { items, ..Default::default() });
+        app.lib_show();
+        app.lib.view.table.selected = std::collections::BTreeSet::from([3]);
+        let title = app.lib.view.table.columns.iter().position(|c| c.0 == "Title").unwrap();
+        let t = Instant::now();
+        app.lib_click_header(title);
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        let picked: Vec<_> = app.lib.view.table.selected.iter().map(|i| app.lib.items[*i].id.clone()).collect();
+        assert_eq!(picked, ["3"]);
+        assert_eq!(app.lib.items[0].title, "Song 00001");
+    }
+
+    /// Tab goes through the fields that show: a hidden one would swallow the password.
+    #[test]
+    fn tab_stays_in_the_fields_that_show() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.lib_open(crate::library::Page::Settings, true);
+        app.lib_focus(Some("srv_url".into()));
+        let mut seen = vec![];
+        for _ in 0..12 {
+            app.lib_key(&Key::Named(NamedKey::Tab), None);
+            seen.push(app.lib.focus.clone().unwrap());
+        }
+        let form = format!("{:?}", app.lib.view.form);
+        assert!(seen.iter().all(|id| form.contains(&format!("Field({id:?}"))), "{seen:?}");
+        assert!(seen.contains(&"srv_url".to_string()));
+    }
+
+    /// Stopped and left alone, Gamp sleeps; an update on its way or a stream
+    /// being connected must not wait for the mouse.
+    #[test]
+    fn work_under_way_keeps_gamp_awake() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.stirred = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        app.main.message = None;
+        assert!(!app.busy());
+        app.update_coming = true;
+        assert!(app.busy());
+        app.update_coming = false;
+        app.main.message = Some(tm(CONNECTING).into());
+        assert!(app.busy());
+    }
+
+    /// One file name in an old encoding, and a session file that is damaged.
+    #[cfg(unix)]
+    #[test]
+    fn the_session_survives_odd_names_and_damage() {
+        use std::os::unix::ffi::OsStrExt;
+        let data = std::env::temp_dir().join(format!("gamp-oddname-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/m/caf\xe9.mp3"));
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.data_dir = data.clone();
+        app.playlist.set(vec![Entry { path: odd.clone(), title: "Cafe".into(), ..Default::default() }]);
+        assert!(app.remote("queue", &serde_json::json!({}), false).is_ok());
+        app.save_session();
+        let mut again = App::new(OutputKind::Null, None).unwrap();
+        again.data_dir = data.clone();
+        assert!(again.load_session().is_some());
+        assert_eq!(again.playlist.entries[0].path, odd);
+        // Damaged: Gamp starts afresh, and the old file stays beside it.
+        std::fs::write(data.join("session.json"), b"{\"volume\": 0.5, \"tracks\": [").unwrap();
+        assert!(again.load_session().is_none());
+        again.save_session();
+        assert!(std::fs::read(data.join("session.json.bad")).unwrap().ends_with(b"["));
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

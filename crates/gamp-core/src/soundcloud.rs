@@ -92,6 +92,11 @@ impl Plan {
     }
 }
 
+/// A plan as it was asked for: whole, or beginning at `begins` (see `from`).
+fn cut(p: Plan, begins: f64) -> Plan {
+    if begins > 0.0 { p.from(begins).0 } else { p }
+}
+
 /// Segment URLs are signed and expire.
 const PLAN_TTL: Duration = Duration::from_secs(240);
 
@@ -214,7 +219,9 @@ async fn plan(urn: &str, fresh: bool) -> Result<Plan, ApiError> {
         }
     }
     let p = build_plan(urn).await?;
-    plans().lock().await.insert(urn.to_owned(), p.clone());
+    let mut all = plans().lock().await;
+    all.retain(|_, p| p.at.elapsed() < PLAN_TTL);
+    all.insert(urn.to_owned(), p.clone());
     Ok(p)
 }
 
@@ -247,7 +254,7 @@ pub async fn stream(urn: String, headers: HeaderMap, from: Option<f64>) -> Resul
     log::debug!("range {start}-{end} ({} bytes): {} piece(s) from #{}", end - start + 1, pieces.len(), pieces.first().map_or(0, |p| p.0));
     let size = p.size;
     let mime = p.mime;
-    let body = async_stream(urn, p, pieces);
+    let body = async_stream(urn, p, begins, pieces);
     let mut res = Response::builder()
         .status(if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
         .header(header::CONTENT_TYPE, mime)
@@ -261,7 +268,7 @@ pub async fn stream(urn: String, headers: HeaderMap, from: Option<f64>) -> Resul
     Ok(res.body(body)?)
 }
 
-fn async_stream(urn: String, plan: Plan, pieces: Vec<(usize, u64, u64)>) -> Body {
+fn async_stream(urn: String, plan: Plan, begins: f64, pieces: Vec<(usize, u64, u64)>) -> Body {
     struct St {
         urn: String,
         plan: Plan,
@@ -275,7 +282,7 @@ fn async_stream(urn: String, plan: Plan, pieces: Vec<(usize, u64, u64)>) -> Body
         first: bool,
     }
     let st = St { urn, plan, pieces: pieces.into_iter(), carry: None, cur: None, first: true };
-    let stream = futures_util::stream::unfold(st, |mut st| async move {
+    let stream = futures_util::stream::unfold(st, move |mut st| async move {
         loop {
             if let Some(res) = st.cur.as_mut() {
                 match res.chunk().await {
@@ -307,8 +314,9 @@ fn async_stream(urn: String, plan: Plan, pieces: Vec<(usize, u64, u64)>) -> Body
             let mut res = fetch(st.plan.segments[n].url.clone()).await.ok()?;
             if matches!(res.status(), StatusCode::FORBIDDEN | StatusCode::GONE) {
                 // The signed URL expired mid-play: measure again and go on.
-                st.plan = crate::soundcloud::plan(&st.urn, true).await.ok()?;
-                res = fetch(st.plan.segments[n].url.clone()).await.ok()?;
+                // (The same part of it: the pieces are counted from there.)
+                st.plan = cut(crate::soundcloud::plan(&st.urn, true).await.ok()?, begins);
+                res = fetch(st.plan.segments.get(n)?.url.clone()).await.ok()?;
             }
             if !res.status().is_success() {
                 return None;
@@ -383,6 +391,10 @@ mod tests {
         assert_eq!(begins, 10.0);
         assert_eq!(sub.segments.iter().map(|s| s.url.rsplit('/').next().unwrap()).collect::<Vec<_>>(), ["init.mp4", "b.m4s", "c.m4s"]);
         assert_eq!((sub.segments[1].start, sub.size), (100, 300));
+        // Links that expired are replaced by the same pieces' new ones.
+        let names = |p: &Plan| p.segments.iter().map(|s| s.url.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&cut(plan.clone(), begins)), names(&sub));
+        assert_eq!(names(&cut(plan.clone(), 0.0)), names(&plan));
         assert_eq!(plan.from(0.0).1, 0.0);
         assert_eq!(plan.from(999.0).0.segments.len(), 2);
     }

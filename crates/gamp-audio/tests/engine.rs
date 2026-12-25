@@ -334,3 +334,139 @@ fn a_slow_connection_pauses_now_and_then_instead_of_trembling() {
     assert!(done, "it never reached the end");
     assert!((1..=5).contains(&p.dropouts()), "{} gaps", p.dropouts());
 }
+
+/// A file whose server goes quiet after its first `left` bytes.
+struct Quiet(std::fs::File, usize);
+
+impl std::io::Read for Quiet {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while self.1 == 0 {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let n = buf.len().min(self.1);
+        let n = self.0.read(&mut buf[..n])?;
+        self.1 -= n;
+        Ok(n)
+    }
+}
+
+fn soon(p: &Player, what: &str, want: impl Fn(&Player) -> bool) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while !want(p) {
+        assert!(Instant::now() < until, "{what}: {:?}", p.status());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A stream that hangs (Wi-Fi gone, a station that went quiet) holds nothing
+/// else up: Pause, Play, Stop and another song all answer at once.
+#[test]
+fn the_controls_answer_while_a_stream_hangs() {
+    let dir = std::env::temp_dir().join(format!("gamp-audio-hang-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.wav");
+    tone(&a, 3.0, 44100, 440.0);
+    let quiet = |left| Input::stream(Quiet(std::fs::File::open(&a).unwrap(), left), Some("wav".into()));
+    let started = |p: &Player, id| wait_for(p, 5.0, |e| matches!(e, Event::Started { id: i, .. } if *i == id));
+
+    let p = Player::new(OutputKind::Null).unwrap();
+    let id = p.load(quiet(200_000), true);
+    started(&p, id);
+    std::thread::sleep(Duration::from_millis(1500)); // all of it is out
+    p.pause();
+    soon(&p, "pause", |p| p.status().state == State::Paused);
+    p.play();
+    soon(&p, "play", |p| p.status().state == State::Playing);
+    p.stop();
+    soon(&p, "stop", |p| p.status().state == State::Stopped);
+
+    // Another song instead of one that hangs in the middle, and of one that
+    // never opens.
+    let id = p.load(quiet(200_000), true);
+    started(&p, id);
+    std::thread::sleep(Duration::from_millis(300));
+    let id = p.load(Input::file(&a).unwrap(), true);
+    started(&p, id);
+    p.load(Input::Later(Box::new(|| loop { std::thread::sleep(Duration::from_secs(1)) })), true);
+    std::thread::sleep(Duration::from_millis(100));
+    let id = p.load(Input::file(&a).unwrap(), true);
+    started(&p, id);
+    soon(&p, "the song after them", |p| p.status().position > 0.2);
+
+    // Paused while it opened: it opens paused.
+    let f = a.clone();
+    p.load(Input::Later(Box::new(move || { std::thread::sleep(Duration::from_millis(400)); Ok(Input::file(&f)?) })), true);
+    std::thread::sleep(Duration::from_millis(100));
+    p.pause();
+    soon(&p, "opened", |p| p.status().format.is_some());
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(p.status().state, State::Paused);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A decoder that falls over on one file costs that file, not the sound for
+/// the rest of the day.
+#[test]
+fn a_decoder_that_panics_is_an_error() {
+    let dir = std::env::temp_dir().join(format!("gamp-audio-panic-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.wav");
+    tone(&a, 1.0, 44100, 440.0);
+    let p = Player::new(OutputKind::Null).unwrap();
+    let bad = p.load(Input::Later(Box::new(|| panic!("as a broken file might"))), true);
+    wait_for(&p, 5.0, |e| matches!(e, Event::Error { id, .. } if *id == bad));
+    let id = p.load(Input::file(&a).unwrap(), true);
+    wait_for(&p, 5.0, |e| matches!(e, Event::Started { id: i, .. } if *i == id));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A song whose end is decoded already, sought back on a slow connection:
+/// the seconds left run out meanwhile, and that isn't the end.
+#[test]
+fn a_slow_seek_near_the_end_plays_on() {
+    struct Slow(std::fs::File, std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl std::io::Read for Slow {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.1.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            self.0.read(buf)
+        }
+    }
+    impl std::io::Seek for Slow {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+    impl symphonia::core::io::MediaSource for Slow {
+        fn is_seekable(&self) -> bool {
+            true
+        }
+        fn byte_len(&self) -> Option<u64> {
+            self.0.metadata().ok().map(|m| m.len())
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("gamp-audio-slowseek-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.wav");
+    tone(&a, 2.0, 44100, 440.0);
+    let slow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let p = Player::new(OutputKind::Null).unwrap();
+    let id = p.load(Input::Media { source: Box::new(Slow(std::fs::File::open(&a).unwrap(), slow.clone())), ext: Some("wav".into()), duration: None, fragmented: false, start: 0.0, reopen: None }, true);
+    wait_for(&p, 5.0, |e| matches!(e, Event::Started { id: i, .. } if *i == id));
+    // (The silent output is slower than the clock.)
+    let until = Instant::now() + Duration::from_secs(30);
+    while p.status().position < 1.7 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    slow.store(true, std::sync::atomic::Ordering::Relaxed);
+    p.seek(0.2);
+    let until = Instant::now() + Duration::from_secs(10);
+    while p.status().position > 1.0 && p.status().state == State::Playing && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let s = p.status();
+    assert!(s.state == State::Playing && s.position < 1.0, "{s:?}");
+    assert!(!p.events().try_iter().any(|e| matches!(e, Event::Finished { .. })), "it counted as finished");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 /// middle of one. After Wi-Fi goes or the computer sleeps, a dead connection
 /// stays quiet for good; given up, it's asked for again from the same place.
 /// Long enough for a NAS to start its disks.
-const QUIET: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+pub(crate) const QUIET: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
 fn builder() -> reqwest::ClientBuilder {
     // No overall timeout: streams last as long as the music.

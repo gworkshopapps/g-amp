@@ -32,7 +32,7 @@ mod stream;
 mod win;
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gamp_audio::OutputKind;
 use winit::application::ApplicationHandler;
@@ -273,20 +273,23 @@ fn event_loop() -> anyhow::Result<EventLoop<UserEvent>> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let given: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // (A file name needn't be valid text on Linux.)
+    let args: Vec<String> = given.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(code) = remote::cli(&args) {
         std::process::exit(code);
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,librespot=warn")).init();
-    if std::env::args().any(|a| a == "--selftest") {
+    if args.iter().any(|a| a == "--selftest") {
         return selftest::run();
     }
-    if std::env::args().any(|a| a == "--version") {
+    if args.iter().any(|a| a == "--version") {
         println!("Gamp {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    let files: Vec<PathBuf> = args.iter().filter(|a| !a.starts_with("--") && !a.starts_with("-psn_")).map(PathBuf::from).collect();
-    if !args.iter().any(|a| a == "--update") && remote::hand_over(&files) {
+    let files: Vec<PathBuf> = given.iter().zip(&args).filter(|(_, a)| !a.starts_with("--") && !a.starts_with("-psn_")).map(|(g, _)| PathBuf::from(g)).collect();
+    let updating = args.iter().any(|a| a == "--update");
+    if !updating && remote::hand_over(&files) {
         return Ok(());
     }
     let el = event_loop()?;
@@ -295,7 +298,19 @@ fn main() -> anyhow::Result<()> {
     let data = app::data_dir();
     let crashed = crash_log(&data);
     // The sources, sign-ins and streaming; Gamp still plays files without it.
-    let backend = match Backend::start(data, Some(el.create_proxy())) {
+    backend::wake_through(el.create_proxy());
+    let mut started = Backend::start(data.clone(), Some(el.create_proxy()));
+    // Its place is taken since a moment ago: by another Gamp starting (several
+    // files opened together), or by one that is still closing.
+    let waiting = Instant::now();
+    while started.is_err() && !updating && waiting.elapsed() < Duration::from_secs(8) {
+        if remote::hand_over(&files) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        started = Backend::start(data.clone(), Some(el.create_proxy()));
+    }
+    let backend = match started {
         Ok(b) => Some(b),
         Err(e) => {
             log::warn!("music sources unavailable: {e}");
@@ -311,6 +326,7 @@ fn main() -> anyhow::Result<()> {
     app.session = app.load_session();
     if !files.is_empty() {
         app.open_files(files, true);
+        app.batch = Some(Instant::now());
     }
     // Nothing to play yet: show where music comes from.
     app.lib_open_at_start = app.playlist.entries.is_empty() && app.session.is_none();

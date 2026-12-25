@@ -746,12 +746,16 @@ async fn icy(url: &str) -> Result<Response, ApiError> {
     sock.write_all(format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: Gamp/0.1\r\nAccept: */*\r\nIcy-MetaData: 1\r\n\r\n").as_bytes()).await?;
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
-    while !head.ends_with(b"\r\n\r\n") && !head.ends_with(b"\n\n") {
-        if head.len() > 16 * 1024 || sock.read(&mut byte).await? == 0 {
-            return Err(bad_gateway("The station sent no audio"));
+    let header = async {
+        while !head.ends_with(b"\r\n\r\n") && !head.ends_with(b"\n\n") {
+            if head.len() > 16 * 1024 || sock.read(&mut byte).await? == 0 {
+                return Err(bad_gateway("The station sent no audio"));
+            }
+            head.push(byte[0]);
         }
-        head.push(byte[0]);
-    }
+        Ok(())
+    };
+    tokio::time::timeout(crate::http::QUIET, header).await.map_err(|_| bad_gateway("The station took too long to answer"))??;
     let head = String::from_utf8_lossy(&head).to_string();
     if !head.lines().next().unwrap_or("").contains(" 200") {
         return Err(bad_gateway(format!("The station said: {}", head.lines().next().unwrap_or("nothing"))));
@@ -763,7 +767,20 @@ async fn icy(url: &str) -> Result<Response, ApiError> {
     };
     let ctype = field("content-type");
     let every = field("icy-metaint").parse::<usize>().ok().filter(|n| *n > 0);
-    let audio = tokio_util::io::ReaderStream::new(sock);
+    // A station that says nothing for a while is gone (Wi-Fi, the computer slept).
+    let audio = futures_util::stream::unfold(Some(sock), |sock| async move {
+        let mut sock = sock?;
+        let mut buf = vec![0u8; 8192];
+        match tokio::time::timeout(crate::http::QUIET, sock.read(&mut buf)).await {
+            Ok(Ok(0)) => None,
+            Ok(Ok(n)) => {
+                buf.truncate(n);
+                Some((Ok(bytes::Bytes::from(buf)), Some(sock)))
+            }
+            Ok(Err(e)) => Some((Err(e), None)),
+            Err(_) => Some((Err(std::io::Error::other("The station went quiet")), None)),
+        }
+    });
     let body = match every {
         Some(every) => Body::from_stream(icy::strip(audio, every, url.to_owned())),
         None => Body::from_stream(audio),
@@ -774,6 +791,23 @@ async fn icy(url: &str) -> Result<Response, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An old station that goes quiet is given up, not waited for all day.
+    #[tokio::test]
+    async fn a_quiet_station_is_given_up() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let _ = s.read(&mut [0; 2048]).await;
+            s.write_all(b"ICY 200 OK\r\nContent-Type: audio/mpeg\r\n\r\nabc").await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        });
+        let res = icy(&url).await.ok().unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX);
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(10), body).await.expect("still waiting").is_err());
+    }
 
     #[test]
     fn clocks() {

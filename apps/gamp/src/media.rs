@@ -39,6 +39,7 @@ impl Media {
         let (tx, rx) = mpsc::channel();
         if let Err(e) = controls.attach(move |e| {
             let _ = tx.send(e);
+            crate::backend::wake();
         }) {
             log::info!("media keys unavailable: {e:?}");
             return None;
@@ -54,6 +55,8 @@ impl App {
         let events: Vec<MediaControlEvent> = m.rx.try_iter().collect();
         for e in events {
             match e {
+                // (Stopped, there may be no track loaded: that's Play's work.)
+                MediaControlEvent::Play if self.player.status().state == gamp_audio::State::Stopped && !self.playlist.entries.is_empty() => self.play(),
                 MediaControlEvent::Play => self.player.play(),
                 MediaControlEvent::Pause => self.player.pause(),
                 MediaControlEvent::Toggle => self.media_toggle(),

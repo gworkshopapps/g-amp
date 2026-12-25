@@ -102,7 +102,7 @@ pub struct Places {
 impl Places {
     pub fn load(dir: &Path) -> Places {
         let file = dir.join("places.json");
-        let mut p: Places = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut p: Places = gamp_core::store::read_kept(&file).unwrap_or_default();
         p.file = file;
         p
     }
@@ -110,7 +110,10 @@ impl Places {
     pub fn save(&mut self) {
         if std::mem::take(&mut self.changed) {
             if let Ok(b) = serde_json::to_vec(self) {
-                let _ = std::fs::write(&self.file, b);
+                if let Err(e) = gamp_core::store::write_beside(&self.file, &b, false) {
+                    log::warn!("places not saved: {e}");
+                    self.changed = true; // tried again with the next one
+                }
             }
         }
     }

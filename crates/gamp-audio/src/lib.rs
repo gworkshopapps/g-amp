@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, select};
 
 pub use decode::{set_replay_gain, Format, Input};
 pub use eq::EqSettings;
@@ -123,6 +123,9 @@ impl Player {
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
         let timeline = Arc::new(Mutex::new(Timeline::default()));
         let worker = Worker {
+            helper: None,
+            pending: VecDeque::new(),
+            wish: None,
             shared: shared.clone(),
             timeline: timeline.clone(),
             ring: producer,
@@ -227,6 +230,12 @@ impl Player {
         self.shared.late()
     }
 
+    /// How often the sound had to be connected anew, or moved to another
+    /// device, since Gamp opened: heard as a gap.
+    pub fn reconnected(&self) -> u64 {
+        self.shared.reconnected.load(Ordering::Relaxed)
+    }
+
     /// Whether the music waits because there is no sound device.
     pub fn no_device(&self) -> bool {
         self.shared.silent.load(Ordering::Relaxed)
@@ -319,7 +328,15 @@ impl Player {
     }
 }
 
+type Job = Box<dyn FnOnce() + Send>;
+
 struct Worker {
+    /// Does the reading that may wait for the network (see `away`).
+    helper: Option<Sender<Job>>,
+    /// Commands that came during that, for after it.
+    pending: VecDeque<Cmd>,
+    /// Play or Pause pressed while a track opened.
+    wish: Option<State>,
     shared: Arc<Shared>,
     timeline: Arc<Mutex<Timeline>>,
     ring: rtrb::Producer<f32>,
@@ -360,6 +377,10 @@ impl Worker {
         loop {
             // Commands first, so controls feel instant.
             loop {
+                if let Some(cmd) = self.pending.pop_front() {
+                    self.command(cmd);
+                    continue;
+                }
                 match self.cmds.try_recv() {
                     Ok(cmd) => self.command(cmd),
                     Err(crossbeam_channel::TryRecvError::Empty) => break,
@@ -382,11 +403,21 @@ impl Worker {
                 }
                 continue;
             }
-            let Some((id, source)) = self.current.as_mut() else { continue };
-            let id = *id;
-            match source.next(&mut decoded) {
+            let Some((id, mut source)) = self.current.take() else { continue };
+            let mut into = std::mem::take(&mut decoded);
+            let read = self.away(move || {
+                let r = source.next(&mut into);
+                (r, source, into)
+            });
+            let Some((read, source, into)) = read else {
+                self.fell_over(id);
+                continue;
+            };
+            decoded = into;
+            let rate = source.info().rate;
+            self.current = Some((id, source));
+            match read {
                 Ok(Some(())) => {
-                    let rate = source.info().rate;
                     self.convert(rate, &decoded);
                     if self.queued.is_some() && self.near_end(id) {
                         self.open_queued_early();
@@ -398,6 +429,76 @@ impl Worker {
                     self.track_done(id);
                 }
             }
+        }
+    }
+
+    /// Runs `f`, which may wait for the network for as long as that takes, on
+    /// another thread; Pause and Play are answered meanwhile, and the rest
+    /// waits its turn. None: Stop or another track came instead, and what `f`
+    /// gives is dropped whenever it is done (or `f` panicked).
+    fn away<T: Send + 'static>(&mut self, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        if self.replaced() {
+            return None;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let job: Job = Box::new(move || {
+            let _ = tx.send(f());
+        });
+        let helper = self.helper.get_or_insert_with(|| {
+            let (tx, jobs) = crossbeam_channel::unbounded::<Job>();
+            let _ = std::thread::Builder::new().name("gamp-reader".into()).spawn(move || jobs.iter().for_each(|job| job()));
+            tx
+        });
+        let _ = helper.send(job);
+        let done = self.wait(&rx);
+        if done.is_none() {
+            // Still at it, or gone: the next reading gets a thread of its own.
+            self.helper = None;
+        }
+        done
+    }
+
+    /// What `rx` brings, with the controls answering meanwhile: see `away`.
+    fn wait<T>(&mut self, rx: &Receiver<T>) -> Option<T> {
+        while !self.replaced() {
+            select! {
+                recv(rx) -> done => return done.ok(),
+                recv(self.cmds) -> cmd => match cmd {
+                    Ok(Cmd::Pause) => {
+                        self.wish = Some(State::Paused);
+                        self.command(Cmd::Pause);
+                    }
+                    Ok(Cmd::Play) => {
+                        self.wish = Some(State::Playing);
+                        if self.state == State::Paused {
+                            self.set_state(State::Playing);
+                        }
+                    }
+                    Ok(cmd @ (Cmd::Stop | Cmd::Load { .. })) => {
+                        // What was still to be done was for the track before.
+                        self.pending.clear();
+                        self.pending.push_back(cmd);
+                    }
+                    Ok(cmd) => self.pending.push_back(cmd),
+                    // Gamp is closing.
+                    Err(_) => return None,
+                },
+                default(Duration::from_millis(50)) => self.announce(),
+            }
+        }
+        None
+    }
+
+    /// Whether Stop or another track is waiting.
+    fn replaced(&self) -> bool {
+        self.pending.iter().any(|c| matches!(c, Cmd::Stop | Cmd::Load { .. }))
+    }
+
+    /// `away` gave nothing for track `id`: that's an error only when nobody asked for it.
+    fn fell_over(&mut self, id: u64) {
+        if !self.replaced() {
+            let _ = self.events.send(Event::Error { id, message: "couldn't be decoded".into() });
+            self.track_done(id);
         }
     }
 
@@ -561,17 +662,29 @@ impl Worker {
     }
 
     fn open(&mut self, id: u64, input: Input) -> bool {
-        self.opened(id, Source::open(input))
+        match self.away(move || Source::open(input)) {
+            Some(source) => self.opened(id, source),
+            None if self.replaced() => false,
+            None => self.opened(id, Err(anyhow::anyhow!("couldn't be opened"))),
+        }
     }
 
     fn opened(&mut self, id: u64, source: anyhow::Result<Source>) -> bool {
         match source {
             Ok(mut source) => {
                 let start = self.starts.remove(&id).filter(|s| *s > 0.0 && source.info().seekable);
-                let base = match start {
-                    Some(at) if source.seek(at).is_ok() => at,
-                    _ => 0.0,
-                };
+                let mut base = 0.0;
+                if let Some(at) = start {
+                    let went = self.away(move || {
+                        let ok = source.seek(at).is_ok();
+                        (ok, source)
+                    });
+                    let Some((ok, back)) = went else { return false };
+                    source = back;
+                    if ok {
+                        base = at;
+                    }
+                }
                 let format = source.info().clone();
                 self.current = Some((id, source));
                 self.start_segment(id, base, format);
@@ -596,11 +709,12 @@ impl Worker {
                 self.done.clear();
                 self.queued = None;
                 self.opening = None;
-                self.timeline.lock().unwrap().segments.clear();
+                *self.timeline.lock().unwrap() = Timeline { state: Some(self.state), ..Default::default() };
                 self.announced = None;
+                self.wish = None;
                 if self.open(id, input) {
-                    self.set_state(if play { State::Playing } else { State::Paused });
-                } else {
+                    self.set_state(self.wish.unwrap_or(if play { State::Playing } else { State::Paused }));
+                } else if !self.replaced() {
                     self.set_state(State::Stopped);
                 }
             }
@@ -678,8 +792,15 @@ impl Worker {
                 self.opening = None;
                 // Back to the start, ready to play again (a live stream is
                 // dropped; it can't rewind).
-                let rewound = match self.current.as_mut() {
-                    Some((id, s)) if s.info().seekable => s.seek(0.0).ok().map(|_| (*id, s.info().clone())),
+                let rewound = match self.current.take() {
+                    Some((id, mut s)) if s.info().seekable => {
+                        let back = self.away(move || s.seek(0.0).is_ok().then_some(s)).flatten();
+                        back.map(|s| {
+                            let format = s.info().clone();
+                            self.current = Some((id, s));
+                            (id, format)
+                        })
+                    }
                     _ => None,
                 };
                 self.timeline.lock().unwrap().segments.clear();
@@ -692,14 +813,20 @@ impl Worker {
             }
             Cmd::Seek(secs) => {
                 self.back_to_audible();
-                let Some((id, source)) = self.current.as_mut() else { return };
-                let id = *id;
-                if !source.info().seekable {
+                if !self.current.as_ref().is_some_and(|(_, s)| s.info().seekable) {
                     return;
                 }
+                let Some((id, mut source)) = self.current.take() else { return };
+                // It plays on from elsewhere: reaching the old end meanwhile ends nothing.
+                self.timeline.lock().unwrap().end = None;
                 let target = source.info().duration.map(|d| secs.min(d - 0.05)).unwrap_or(secs).max(0.0);
-                let result = source.seek(target);
+                let went = self.away(move || {
+                    let r = source.seek(target);
+                    (r, source)
+                });
+                let Some((result, source)) = went else { return self.fell_over(id) };
                 let format = source.info().clone();
+                self.current = Some((id, source));
                 // Whatever is queued next stays queued.
                 self.flush();
                 self.timeline.lock().unwrap().segments.clear();
@@ -729,8 +856,10 @@ impl Worker {
         let heard = later.pop_front();
         let next = later.pop_front().or(std::mem::replace(&mut self.current, heard));
         if let Some((next, mut source)) = next {
+            // (`current` is the heard track again: nothing else is lost if this waits.)
             // A live stream can't go back to its start: it's dropped.
-            if source.seek(0.0).is_ok() {
+            let back = self.away(move || source.seek(0.0).is_ok().then_some(source)).flatten();
+            if let Some(source) = back {
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 let _ = tx.send(Ok(source));
                 self.opening = Some((next, rx));
@@ -771,8 +900,11 @@ impl Worker {
         // Gapless: the next track's audio follows directly in the ring
         // (crossfading: mixed over the held end).
         let next = if let Some((next, rx)) = self.opening.take() {
-            let source = rx.recv().unwrap_or_else(|_| Err(anyhow::anyhow!("couldn't open the next track")));
-            self.opened(next, source)
+            match self.wait(&rx) {
+                Some(source) => self.opened(next, source),
+                None if self.replaced() => false,
+                None => self.opened(next, Err(anyhow::anyhow!("couldn't open the next track"))),
+            }
         } else if let Some((next, input)) = self.queued.take() {
             self.open(next, input)
         } else {

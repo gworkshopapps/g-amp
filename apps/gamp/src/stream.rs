@@ -4,6 +4,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use symphonia::core::io::MediaSource;
 
@@ -14,6 +15,8 @@ const AHEAD: u64 = 8 << 20;
 const BEHIND: usize = 1 << 20;
 /// A seek forward this short waits for the read-ahead instead of reconnecting.
 const HOP: u64 = 256 << 10;
+/// How long a lost connection is tried again once the music in hand has run out.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// The read-ahead: bytes `base..base + data.len()` of the track.
 #[derive(Default)]
@@ -43,7 +46,7 @@ pub struct HttpSource {
 
 fn client() -> reqwest::blocking::Client {
     // No overall timeout: a stream lasts as long as the music.
-    reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(15)).timeout(None).build().expect("http client")
+    reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(None).build().expect("http client")
 }
 
 impl HttpSource {
@@ -122,19 +125,34 @@ fn fetch(shared: Shared, client: reqwest::blocking::Client, url: String, len: Op
             }
         };
         // A connection that drops before the end (Wi-Fi, an expired link
-        // upstream) picks up where it was, a few times, instead of ending the song.
+        // upstream, the computer asleep) picks up where it was. There are often
+        // minutes of music in hand: it's given up only when those have run
+        // out and nothing came for `PATIENCE` after.
         let short = seekable && len.is_some_and(|l| at < l);
-        let mut got = Err(String::new());
-        for attempt in 0..6u64 {
-            if attempt > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(500 * attempt));
+        let (mut got, mut tries, mut dry) = (Ok(0), 0u64, None::<Instant>);
+        loop {
+            if tries > 0 {
+                std::thread::sleep(Duration::from_millis(500 * tries.min(10)));
+                let b = lock.lock().unwrap();
+                if b.closed || b.generation != generation {
+                    return;
+                }
+                if b.pos < at {
+                    dry = None;
+                } else if dry.get_or_insert_with(Instant::now).elapsed() > PATIENCE {
+                    break;
+                }
             }
+            tries += 1;
             if resp.is_none() {
                 match client.get(&url).header("Range", format!("bytes={at}-")).send() {
                     Ok(r) if r.status().is_success() => resp = Some(r),
-                    Ok(_) => {
-                        got = Ok(0);
-                        break;
+                    Ok(r) => {
+                        got = Err(r.status().to_string());
+                        if r.status().is_client_error() {
+                            break; // gone for good
+                        }
+                        continue;
                     }
                     Err(e) => {
                         got = Err(e.to_string());
@@ -143,18 +161,20 @@ fn fetch(shared: Shared, client: reqwest::blocking::Client, url: String, len: Op
                 }
             }
             match resp.as_mut().unwrap().read(&mut chunk) {
-                Ok(0) if short => resp = None,
+                Ok(0) if short => {
+                    got = Err("the connection ended early".into());
+                    resp = None;
+                }
                 Ok(n) => {
                     got = Ok(n);
-                    break;
-                }
-                Err(e) if !short => {
-                    got = Err(e.to_string());
                     break;
                 }
                 Err(e) => {
                     got = Err(e.to_string());
                     resp = None;
+                    if !short {
+                        break;
+                    }
                 }
             }
         }
@@ -293,6 +313,37 @@ mod tests {
                 let head = format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", body.len() - from, body.len() - 1, body.len());
                 c.write_all(head.as_bytes()).unwrap();
                 // The first answer hangs up a third of the way through.
+                let end = if n == 0 { body.len() / 3 } else { body.len() };
+                let _ = c.write_all(&body[from..end]);
+            }
+        });
+        let mut src = super::HttpSource::open(&url).unwrap();
+        let mut all = Vec::new();
+        src.read_to_end(&mut all).unwrap();
+        assert!(all == data, "read {} of {} bytes", all.len(), data.len());
+    }
+
+    /// The internet gone for a moment: the local server answers with an error
+    /// meanwhile, and the song goes on after, instead of ending early.
+    #[test]
+    fn a_short_outage_does_not_end_the_song() {
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/song.mp3", listener.local_addr().unwrap());
+        let body = data.clone();
+        std::thread::spawn(move || {
+            for (n, conn) in listener.incoming().enumerate() {
+                let mut c = conn.unwrap();
+                let mut req = [0u8; 2048];
+                let got = c.read(&mut req).unwrap();
+                if n == 1 || n == 2 {
+                    let _ = c.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&req[..got]).to_string();
+                let from: usize = req.split("bytes=").nth(1).and_then(|r| r.split('-').next()?.parse().ok()).unwrap_or(0);
+                let head = format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{}/{}\r\nConnection: close\r\n\r\n", body.len() - from, body.len() - 1, body.len());
+                c.write_all(head.as_bytes()).unwrap();
                 let end = if n == 0 { body.len() / 3 } else { body.len() };
                 let _ = c.write_all(&body[from..end]);
             }

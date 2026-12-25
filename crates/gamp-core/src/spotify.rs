@@ -459,7 +459,7 @@ pub fn wav_header(data_len: u64) -> [u8; 44] {
 async fn data_len(session: &Session, uri: &SpotifyUri) -> Result<u64, ApiError> {
     let track = librespot_metadata::Track::get(session, uri)
         .await
-        .map_err(|e| err(StatusCode::NOT_FOUND, format!("Spotify could not find this song: {e}")))?;
+        .map_err(|e| err(StatusCode::BAD_GATEWAY, format!("Spotify could not find this song: {e}")))?;
     let frames = (track.duration.max(0) as u64) * RATE / 1000;
     Ok(frames * BYTES_PER_FRAME)
 }
@@ -528,7 +528,14 @@ pub async fn stream(id: String, headers: HeaderMap) -> Result<Response, ApiError
     drop(tx);
 
     let (player, skip) = player;
-    let body = pcm_body(prefix, want, rx, player, skip);
+    // Answered once there is sound: a song Spotify won't play (not in this
+    // country, say) is an error, not minutes of silence.
+    let mut rx = rx;
+    let first = if needs_audio { rx.recv().await } else { None };
+    if needs_audio && !matches!(first, Some(Msg::Pcm(_))) && want > PAD {
+        return Err(err(StatusCode::BAD_GATEWAY, "Spotify can't play this song now"));
+    }
+    let body = pcm_body(prefix, want, first, rx, player, skip);
     let mut res = Response::builder()
         .status(if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
         .header(header::CONTENT_TYPE, "audio/wav")
@@ -554,7 +561,12 @@ impl Drop for PlayerGuard {
     }
 }
 
+/// How much shorter than its stated length a song may be: the rest is filled
+/// with silence. Anything more was cut off. (Five seconds.)
+const PAD: u64 = 5 * RATE * BYTES_PER_FRAME;
+
 struct BodyState {
+    first: Option<Msg>,
     // Field order matters: the receiver drops before the player, so a
     // decoder blocked on a full channel is released before the join.
     rx: mpsc::Receiver<Msg>,
@@ -565,8 +577,8 @@ struct BodyState {
     ended: bool,
 }
 
-fn pcm_body(prefix: Vec<u8>, want: u64, rx: mpsc::Receiver<Msg>, player: Option<Arc<Player>>, skip: u64) -> Body {
-    let state = BodyState { rx, _player: PlayerGuard(player), prefix: Some(prefix), skip, left: want, ended: false };
+fn pcm_body(prefix: Vec<u8>, want: u64, first: Option<Msg>, rx: mpsc::Receiver<Msg>, player: Option<Arc<Player>>, skip: u64) -> Body {
+    let state = BodyState { first, rx, _player: PlayerGuard(player), prefix: Some(prefix), skip, left: want, ended: false };
     let stream = futures_util::stream::unfold(state, |mut st| async move {
         if st.left == 0 {
             return None;
@@ -577,7 +589,11 @@ fn pcm_body(prefix: Vec<u8>, want: u64, rx: mpsc::Receiver<Msg>, player: Option<
             return Some((Ok::<_, std::io::Error>(Bytes::from(p[..n].to_vec())), st));
         }
         loop {
-            let chunk = if st.ended { None } else { st.rx.recv().await };
+            let chunk = match st.first.take() {
+                Some(m) => Some(m),
+                None if st.ended => None,
+                None => st.rx.recv().await,
+            };
             match chunk {
                 Some(Msg::Pcm(mut pcm)) => {
                     if st.skip > 0 {
@@ -595,6 +611,12 @@ fn pcm_body(prefix: Vec<u8>, want: u64, rx: mpsc::Receiver<Msg>, player: Option<
                 }
                 // The song ended before its stated length: fill the rest
                 // with silence so the response is as long as promised.
+                // Cut off long before (the connection went): the body breaks,
+                // and the reader asks again from there.
+                Some(Msg::End) | None if !st.ended && st.left > PAD => {
+                    st.left = 0;
+                    return Some((Err(std::io::Error::other("Spotify stopped before the song's end")), st));
+                }
                 Some(Msg::End) | None => {
                     st.ended = true;
                     let n = st.left.min(64 * 1024) as usize;
@@ -610,6 +632,21 @@ fn pcm_body(prefix: Vec<u8>, want: u64, rx: mpsc::Receiver<Msg>, player: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A song cut off in the middle isn't silence to its end; one a little
+    /// shorter than stated is filled up.
+    #[tokio::test]
+    async fn a_song_cut_off_is_not_silence() {
+        let second = RATE * BYTES_PER_FRAME;
+        for (secs, whole) in [(60, false), (3, true)] {
+            let (tx, rx) = mpsc::channel(4);
+            tx.send(Msg::Pcm(vec![1; second as usize])).await.unwrap();
+            tx.send(Msg::End).await.unwrap();
+            let body = pcm_body(Vec::new(), secs * second, None, rx, None, 0);
+            let got = axum::body::to_bytes(body, usize::MAX).await;
+            assert_eq!(got.is_ok_and(|b| b.len() as u64 == secs * second), whole, "{secs} s promised");
+        }
+    }
 
     #[test]
     fn header_describes_cd_audio() {
@@ -672,7 +709,7 @@ pub async fn test_tone(headers: HeaderMap) -> Result<Response, ApiError> {
         let _ = tx.blocking_send(Msg::End);
     });
     let want = end - start + 1;
-    let body = pcm_body(prefix, want, rx, None, drop);
+    let body = pcm_body(prefix, want, None, rx, None, drop);
     let mut res = Response::builder()
         .status(if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
         .header(header::CONTENT_TYPE, "audio/wav")

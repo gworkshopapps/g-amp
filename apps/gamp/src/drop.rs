@@ -384,8 +384,8 @@ impl App {
             // Dragging the left or top edge keeps the opposite one still.
             let shift = |d: i8, from: u32, to: u32| if d < 0 { ((from as f64 - to as f64) * scale).round() as i32 } else { 0 };
             let pos = (origin.0 + shift(dir.0, size.0, nw), origin.1 + shift(dir.1, size.1, nh));
+            let size = self.logical_size(Kind::Vis);
             if let Some(w) = self.wins.get_mut(&Kind::Vis) {
-                let size = winit::dpi::LogicalSize::new(nw, nh);
                 if dir.0 < 0 || dir.1 < 0 {
                     w.move_resize(pos.0, pos.1, size);
                 } else {

@@ -54,6 +54,12 @@ pub fn folders() -> Vec<Folder> {
             found.push((label.to_owned(), path));
         }
     }
+    if cfg!(windows) {
+        // Google Drive is a drive of its own there, with this folder on it.
+        if let Some(root) = (b'D'..=b'Z').map(|l| PathBuf::from(format!("{}:\\", l as char))).find(|r| r.join(".shortcut-targets-by-id").is_dir()) {
+            found.push(("Google Drive".to_owned(), root));
+        }
+    }
     found.sort();
     found
         .into_iter()

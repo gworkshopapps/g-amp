@@ -8,11 +8,12 @@
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::routing::post;
 use axum::Json;
 use gamp_audio::State;
+use gamp_core::store::paths;
 use serde_json::{json, Value};
 use winit::event_loop::EventLoopProxy;
 
@@ -70,6 +71,7 @@ impl App {
             "play" => match a["n"].as_u64() {
                 Some(n) if n >= 1 && (n as usize) <= self.playlist.entries.len() => self.play_index(n as usize - 1),
                 Some(n) => return Err(format!("There's no row {n}: the playlist has {}.", self.playlist.entries.len())),
+                None if self.player.status().state == gamp_audio::State::Playing => {}
                 None => self.play(),
             },
             "pause" => self.pause(),
@@ -88,12 +90,15 @@ impl App {
                 if items.is_empty() {
                     return Err("Nothing to open.".into());
                 }
-                let replace = cmd == "open";
+                // Windows starts Gamp once for each of several files opened
+                // together; each hands its own over, and they belong together.
+                let together = a["batch"].as_bool() == Some(true) && self.batch.replace(Instant::now()).is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                let replace = cmd == "open" && !together;
                 let (urls, files): (Vec<String>, Vec<String>) = items.into_iter().partition(|s| s.starts_with("http://") || s.starts_with("https://"));
-                if let Some(f) = files.iter().find(|f| !PathBuf::from(f).exists()) {
+                if let Some(f) = files.iter().find(|f| !paths::path(f).exists()) {
                     return Err(format!("Not found: {f}"));
                 }
-                let came = !files.is_empty() && self.open_files(files.into_iter().map(PathBuf::from).collect(), replace);
+                let came = !files.is_empty() && self.open_files(files.iter().map(|f| paths::path(f)).collect(), replace);
                 if !urls.is_empty() {
                     let entries: Vec<Entry> = urls.into_iter().map(|url| self.listed_entry(Listed::Link { title: url.clone(), url, duration: None })).collect();
                     // Files already took the playlist's place: the links follow them.
@@ -155,6 +160,8 @@ impl App {
             "skin": self.skin_name(),
             // Moments of silence because no sound was ready in time, since Gamp opened.
             "dropouts": self.player.dropouts(),
+            // Times the sound was connected anew or moved to another device.
+            "reconnected": self.player.reconnected(),
             // Damaged pieces of a file or stream that were passed over.
             "damaged": gamp_audio::decode::DAMAGED.load(std::sync::atomic::Ordering::Relaxed),
             // Times the system asked for sound late; `lost_ms` over 0 was heard.
@@ -166,9 +173,14 @@ impl App {
 
 /// A playlist row as shown outside: never a network track's address.
 fn row(i: usize, e: &Entry, current: bool) -> Value {
-    let mut v = json!({ "n": i + 1, "title": e.title, "artist": e.artist, "duration": e.duration, "live": e.live, "current": current });
+    // A link without a name goes by its address: only where it's from is shown.
+    let title = match e.title.split_once("://") {
+        Some((_, rest)) if e.url.is_some() => rest.split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or(""),
+        _ => &e.title,
+    };
+    let mut v = json!({ "n": i + 1, "title": title, "artist": e.artist, "duration": e.duration, "live": e.live, "current": current });
     if e.url.is_none() {
-        v["file"] = json!(e.path);
+        v["file"] = json!(e.path.to_string_lossy());
     }
     v
 }
@@ -237,8 +249,8 @@ pub fn hand_over(files: &[PathBuf]) -> bool {
     if files.is_empty() {
         return taken(call("show", json!({}), false));
     }
-    let items: Vec<PathBuf> = files.iter().map(|f| std::path::absolute(f).unwrap_or_else(|_| f.clone())).collect();
-    taken(call("open", json!({ "items": items }), false))
+    let items: Vec<String> = files.iter().map(|f| paths::text(&std::path::absolute(f).unwrap_or_else(|_| f.clone()))).collect();
+    taken(call("open", json!({ "items": items, "batch": true }), false))
 }
 
 /// `gamp <command> ...`: runs it and gives the exit code; `None` when the

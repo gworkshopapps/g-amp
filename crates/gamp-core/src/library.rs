@@ -58,6 +58,7 @@ pub fn mime_for(path: &Path) -> &'static str {
 #[serde(rename_all = "camelCase")]
 pub struct Track {
     pub id: String,
+    #[serde(with = "store::paths::one")]
     pub path: PathBuf,
     pub size: u64,
     pub mtime: f64,
