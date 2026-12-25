@@ -329,7 +329,7 @@ fn main() -> anyhow::Result<()> {
         app.batch = Some(Instant::now());
     }
     // Nothing to play yet: show where music comes from.
-    app.lib_open_at_start = app.playlist.entries.is_empty() && app.session.is_none();
+    app.lib_open_at_start = app.playlist.entries.is_empty() && app.opening.is_empty() && app.session.is_none();
     el.run_app(&mut Shell { app, started: false, next_tick: Instant::now(), next_drop: Instant::now() })?;
     Ok(())
 }

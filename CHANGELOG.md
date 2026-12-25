@@ -2,6 +2,13 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## 0.3.51 (2026-12-25)
+
+- Opening a big folder, or files on a slow drive, no longer freezes the window: Gamp reads them in the background and says LOADING FILES.
+- A server address typed without `https://` uses https wherever the server has it, and a certificate that isn't trusted is said so.
+- A radio station that drops for a moment is connected again by itself.
+- CUE sheets can be picked in the Open files dialog.
+
 ## 0.3.50 (2026-12-25)
 
 - **Mac:** the sound has twice the time in reserve, so a busy moment of the computer is less likely to be heard.

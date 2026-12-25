@@ -53,7 +53,7 @@ pub fn run(ask: Ask, data: &Path) -> Answer {
     let paths = match &ask {
         Ask::OpenFiles { .. } => FileDialog::new()
             .set_title(t("Open files"))
-            .add_filter(t("Audio and playlists"), &[playlist::AUDIO, playlist::LISTS].concat())
+            .add_filter(t("Audio and playlists"), &[playlist::AUDIO, &["cue"], playlist::LISTS].concat())
             .add_filter(t("Winamp skins"), &["wsz", "zip"])
             .pick_files()
             .unwrap_or_default(),

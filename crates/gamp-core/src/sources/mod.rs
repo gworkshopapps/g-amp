@@ -266,8 +266,11 @@ pub fn bad_gateway(msg: impl Into<String>) -> ApiError {
 /// can end up in a problem report.
 pub fn unreachable(name: &str, e: reqwest::Error) -> ApiError {
     let e = e.without_url();
+    let causes = std::iter::successors(std::error::Error::source(&e), |c| c.source());
     let why = if e.is_timeout() {
         "it took too long to answer".to_owned()
+    } else if e.is_connect() && causes.into_iter().any(|c| c.to_string().contains("certificate")) {
+        "its certificate isn't trusted (for a server of your own, tick \"Accept a self-signed certificate\")".to_owned()
     } else if e.is_connect() {
         "nothing answered at that address".to_owned()
     } else {
@@ -416,6 +419,37 @@ pub fn normalize_url(raw: &str) -> Result<String, ApiError> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
+/// An address typed without http:// or https://: https if the server speaks
+/// it, or sends http there. Asked before the sign-in and without it, so the
+/// password doesn't go over the network for all to read.
+async fn secured(url: String, insecure: bool) -> String {
+    let Ok(plain) = url::Url::parse(&url) else { return url };
+    let mut safe = plain.clone();
+    if safe.set_scheme("https").is_err() {
+        return url;
+    }
+    let ask = |c: reqwest::Client, u: &url::Url| c.get(u.clone()).timeout(std::time::Duration::from_secs(5)).send();
+    // Up to the first https address, whose certificate isn't looked at here.
+    let to_https = reqwest::redirect::Policy::custom(|a| if a.url().scheme() == "https" || a.previous().len() > 5 { a.stop() } else { a.follow() });
+    let Ok(asking) = reqwest::Client::builder().user_agent("Gamp/0.1").redirect(to_https).build() else { return url };
+    // A port someone typed speaks one or the other: a certificate that isn't
+    // accepted is then said so, instead of falling back to http.
+    let trusting = if insecure || plain.port().is_some() { insecure_client() } else { client() };
+    let (https, http) = tokio::join!(ask(trusting.clone(), &safe), ask(asking, &plain));
+    if https.is_ok_and(|r| r.url().scheme() == "https") {
+        return safe.as_str().trim_end_matches('/').to_owned();
+    }
+    let sent_to = http.ok().filter(|r| r.status().is_redirection()).and_then(|r| r.url().join(r.headers().get(header::LOCATION)?.to_str().ok()?).ok());
+    match sent_to.filter(|u| u.scheme() == "https") {
+        Some(u) => {
+            // The host stays the one that was typed.
+            let _ = safe.set_port(if u.host_str() == plain.host_str() { u.port() } else { None });
+            safe.as_str().trim_end_matches('/').to_owned()
+        }
+        None => url,
+    }
+}
+
 /// Signs in to check the details, then keeps the account.
 pub async fn add(new: NewAccount) -> Result<Value, ApiError> {
     let mut acc = Account {
@@ -428,6 +462,11 @@ pub async fn add(new: NewAccount) -> Result<Value, ApiError> {
         insecure: new.insecure,
         ..Default::default()
     };
+    // Synology without a port has its own ports, and asks there itself.
+    let own_ports = acc.kind == Kind::Synology && url::Url::parse(&acc.url).is_ok_and(|u| u.port().is_none());
+    if !new.url.contains("://") && !own_ports {
+        acc.url = secured(acc.url, acc.insecure).await;
+    }
     let named = !acc.name.is_empty();
     if !named {
         acc.name = url::Url::parse(&acc.url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| acc.kind.label().into());
@@ -722,12 +761,20 @@ pub async fn proxy(name: &str, up: Upstream, incoming: &HeaderMap) -> Result<Res
     if !up.live && !h.contains_key(header::ACCEPT_RANGES) && status == StatusCode::PARTIAL_CONTENT {
         out = out.header(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     }
+    // A real station (they all say icy-something), not a file someone linked to:
+    // when it drops, it's connected again (see the app's stream.rs).
+    if up.live && h.keys().any(|k| k.as_str().starts_with("icy-")) {
+        out = out.header(STATION, "1");
+    }
     let every = h.get("icy-metaint").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n > 0);
     match every {
         Some(every) if up.live => Ok(out.body(Body::from_stream(icy::strip(res.bytes_stream(), every, up.url.clone())))?),
         _ => Ok(out.body(Body::from_stream(res.bytes_stream()))?),
     }
 }
+
+/// Said of a station's sound, which never ends by itself.
+const STATION: &str = "x-gamp-station";
 
 /// A SHOUTcast v1 stream, read over a plain socket.
 async fn icy(url: &str) -> Result<Response, ApiError> {
@@ -785,7 +832,7 @@ async fn icy(url: &str) -> Result<Response, ApiError> {
         Some(every) => Body::from_stream(icy::strip(audio, every, url.to_owned())),
         None => Body::from_stream(audio),
     };
-    Ok(Response::builder().header(header::CONTENT_TYPE, fix_type(&ctype, url)).header(header::CACHE_CONTROL, "no-store").body(body)?)
+    Ok(Response::builder().header(STATION, "1").header(header::CONTENT_TYPE, fix_type(&ctype, url)).header(header::CACHE_CONTROL, "no-store").body(body)?)
 }
 
 #[cfg(test)]
@@ -805,6 +852,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         });
         let res = icy(&url).await.ok().unwrap();
+        assert!(res.headers().contains_key(STATION));
         let body = axum::body::to_bytes(res.into_body(), usize::MAX);
         assert!(tokio::time::timeout(std::time::Duration::from_secs(10), body).await.expect("still waiting").is_err());
     }
@@ -824,6 +872,45 @@ mod tests {
         assert_eq!(normalize_url("https://cloud.example.com/remote.php/dav/files/me/").unwrap(), "https://cloud.example.com/remote.php/dav/files/me");
         assert!(normalize_url("ftp://x").is_err());
         assert!(normalize_url(" ").is_err());
+    }
+
+    /// A server that only sends on to `to`; what it was asked is kept.
+    async fn sends_on(to: String) -> (u16, std::sync::Arc<std::sync::Mutex<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let heard = asked.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut b = [0; 4096];
+                let n = s.read(&mut b).await.unwrap_or(0);
+                heard.lock().unwrap().push_str(&String::from_utf8_lossy(&b[..n]));
+                let _ = s.write_all(format!("HTTP/1.1 301 Moved\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await;
+            }
+        });
+        (port, asked)
+    }
+
+    /// "cloud.example.com/dav": the server sends http on to https, and the
+    /// password must not have gone out before that.
+    #[tokio::test]
+    async fn no_password_before_https() {
+        store::init(std::env::temp_dir().join(format!("gamp-core-links-{}", std::process::id())), None);
+        let (port, asked) = sends_on("https://127.0.0.1:9/dav".into()).await;
+        for kind in [Kind::Webdav, Kind::Subsonic, Kind::Jellyfin, Kind::Plex] {
+            let new = NewAccount { kind, name: String::new(), url: format!("127.0.0.1:{port}/dav"), username: "me".into(), password: "hunter2".into(), otp: String::new(), insecure: false };
+            assert!(add(new).await.is_err());
+        }
+        let asked = asked.lock().unwrap().clone();
+        assert!(asked.contains("GET /dav"), "{asked}");
+        for secret in ["hunter2", "authorization", "u=me", "x-plex-token", "PROPFIND"] {
+            assert!(!asked.to_lowercase().contains(&secret.to_lowercase()), "{secret} went out: {asked}");
+        }
+        assert_eq!(secured(format!("http://127.0.0.1:{port}/dav"), false).await, "https://127.0.0.1:9/dav");
+        // Nothing but http there (or nothing at all): as typed.
+        assert_eq!(secured("http://127.0.0.1:9/x".into(), false).await, "http://127.0.0.1:9/x");
     }
 
     #[test]

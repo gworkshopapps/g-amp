@@ -100,7 +100,7 @@ impl App {
                 }
                 let came = !files.is_empty() && self.open_files(files.iter().map(|f| paths::path(f)).collect(), replace);
                 if !urls.is_empty() {
-                    let entries: Vec<Entry> = urls.into_iter().map(|url| self.listed_entry(Listed::Link { title: url.clone(), url, duration: None })).collect();
+                    let entries: Vec<Entry> = urls.into_iter().map(|url| Self::listed_entry(Listed::Link { title: url.clone(), url, duration: None })).collect();
                     // Files already took the playlist's place: the links follow them.
                     self.put_entries(entries, replace && !came);
                 }

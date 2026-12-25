@@ -39,6 +39,8 @@ pub struct HttpSource {
     url: String,
     len: Option<u64>,
     seekable: bool,
+    /// A radio station: it never ends by itself (`X-Gamp-Station`).
+    station: bool,
     mime: Option<String>,
     /// Where in the track this file begins (`X-Gamp-Start`; 0 normally).
     start: f64,
@@ -69,15 +71,16 @@ impl HttpSource {
         let ranges = status == reqwest::StatusCode::PARTIAL_CONTENT || h.get("accept-ranges").is_some_and(|v| v.as_bytes() == b"bytes");
         let mime = h.get("content-type").and_then(|v| v.to_str().ok()).map(|m| m.split(';').next().unwrap_or("").trim().to_lowercase());
         let start = h.get("x-gamp-start").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(0.0);
-        let src = HttpSource { shared: Arc::default(), client, url: url.to_owned(), len: total, seekable: ranges && total.is_some(), mime, start };
+        let station = total.is_none() && h.contains_key("x-gamp-station");
+        let src = HttpSource { shared: Arc::default(), client, url: url.to_owned(), len: total, seekable: ranges && total.is_some(), station, mime, start };
         src.fetch(0, Some(resp));
         Ok(src)
     }
 
     /// Reads the track into the buffer from where it ends, on a thread of its own.
     fn fetch(&self, generation: u64, resp: Option<reqwest::blocking::Response>) {
-        let (shared, client, url, len, seekable) = (self.shared.clone(), self.client.clone(), self.url.clone(), self.len, self.seekable);
-        let _ = std::thread::Builder::new().name("gamp-read-ahead".into()).spawn(move || fetch(shared, client, url, len, seekable, generation, resp));
+        let (shared, client, url, len, seekable, station) = (self.shared.clone(), self.client.clone(), self.url.clone(), self.len, self.seekable, self.station);
+        let _ = std::thread::Builder::new().name("gamp-read-ahead".into()).spawn(move || fetch(shared, client, url, len, seekable, station, generation, resp));
     }
 
     pub fn start(&self) -> f64 {
@@ -106,7 +109,8 @@ impl Drop for HttpSource {
     }
 }
 
-fn fetch(shared: Shared, client: reqwest::blocking::Client, url: String, len: Option<u64>, seekable: bool, generation: u64, mut resp: Option<reqwest::blocking::Response>) {
+#[allow(clippy::too_many_arguments)]
+fn fetch(shared: Shared, client: reqwest::blocking::Client, url: String, len: Option<u64>, seekable: bool, station: bool, generation: u64, mut resp: Option<reqwest::blocking::Response>) {
     let (lock, cv) = &*shared;
     let mut chunk = vec![0u8; 64 << 10];
     loop {
@@ -128,7 +132,8 @@ fn fetch(shared: Shared, client: reqwest::blocking::Client, url: String, len: Op
         // upstream, the computer asleep) picks up where it was. There are often
         // minutes of music in hand: it's given up only when those have run
         // out and nothing came for `PATIENCE` after.
-        let short = seekable && len.is_some_and(|l| at < l);
+        // A station goes on with what it plays now.
+        let short = station || seekable && len.is_some_and(|l| at < l);
         let (mut got, mut tries, mut dry) = (Ok(0), 0u64, None::<Instant>);
         loop {
             if tries > 0 {
@@ -145,7 +150,8 @@ fn fetch(shared: Shared, client: reqwest::blocking::Client, url: String, len: Op
             }
             tries += 1;
             if resp.is_none() {
-                match client.get(&url).header("Range", format!("bytes={at}-")).send() {
+                let from = if station { 0 } else { at };
+                match client.get(&url).header("Range", format!("bytes={from}-")).send() {
                     Ok(r) if r.status().is_success() => resp = Some(r),
                     Ok(r) => {
                         got = Err(r.status().to_string());
@@ -352,6 +358,37 @@ mod tests {
         let mut all = Vec::new();
         src.read_to_end(&mut all).unwrap();
         assert!(all == data, "read {} of {} bytes", all.len(), data.len());
+    }
+
+    /// A station that drops for a moment is connected again; a file someone
+    /// linked to, that only looks like one, isn't played over and over.
+    #[test]
+    fn a_station_that_drops_is_connected_again() {
+        for station in [true, false] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/radio", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for (n, conn) in listener.incoming().enumerate() {
+                    let mut c = conn.unwrap();
+                    let _ = c.read(&mut [0u8; 2048]).unwrap();
+                    if n == 1 {
+                        let _ = c.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        continue;
+                    }
+                    let mark = if station { "X-Gamp-Station: 1\r\n" } else { "" };
+                    let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\n{mark}Connection: close\r\n\r\n").as_bytes());
+                    let _ = c.write_all(&[n as u8; 1000]);
+                }
+            });
+            let mut src = super::HttpSource::open(&url).unwrap();
+            let mut buf = vec![9u8; 2000];
+            if station {
+                src.read_exact(&mut buf).unwrap();
+                assert!(buf[..1000] == [0; 1000] && buf[1000..] == [2; 1000]);
+            } else {
+                assert_eq!(src.read_to_end(&mut Vec::new()).unwrap(), 1000);
+            }
+        }
     }
 
     /// Reading ahead keeps every byte in place across near and far seeks.

@@ -765,9 +765,7 @@ impl App {
             self.sync_playlist();
             self.update_title();
         } else {
-            self.playlist.set(entries);
-            self.sync_playlist();
-            self.load_current(true);
+            self.put_entries(entries, true);
         }
     }
 

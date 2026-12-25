@@ -66,6 +66,18 @@ pub(crate) struct Drag {
 /// The sleep timer fades out over its last this many seconds.
 /// Shown while a stream opens, its dots counting up (… then . .. ... again).
 const CONNECTING: &str = "CONNECTING";
+const LOADING: &str = "LOADING FILES";
+/// How long the window waits for files to be read, so a few songs are there at once.
+const OPEN_WAIT: Duration = Duration::from_millis(150);
+
+/// Files being read on another thread; dropped, the reading stops.
+pub(crate) struct Opening {
+    rx: std::sync::mpsc::Receiver<Vec<Entry>>,
+    replace: bool,
+    /// Playlist files among them (one can turn out empty).
+    lists: bool,
+    _wanted: std::sync::Arc<()>,
+}
 const SEEKING: &str = "SEEKING...";
 const NO_DEVICE: &str = "NO SOUND DEVICE";
 const SLEEP_FADE: f32 = 30.0;
@@ -174,6 +186,9 @@ pub struct App {
     station: Option<String>,
     /// The session couldn't be saved last time.
     pub(crate) save_failed: bool,
+    /// Files still being read, in the order they were opened.
+    pub(crate) opening: std::collections::VecDeque<Opening>,
+    pub(crate) open_wait: Duration,
     /// When files last came from another start of Gamp (see `remote`).
     pub(crate) batch: Option<Instant>,
     /// When to refresh the source list (after a DLNA search).
@@ -342,6 +357,9 @@ impl App {
             rg: (1, 0.0),
             social: crate::social::Social::new(&data_dir()),
             lib_open_at_start: false,
+            opening: Default::default(),
+            // Tests read what they opened straight away.
+            open_wait: if cfg!(test) { Duration::from_secs(60) } else { OPEN_WAIT },
             session: None,
             last_save: Instant::now(),
             asking: Vec::new(),
@@ -984,6 +1002,8 @@ impl App {
     }
 
     /// False when they brought no rows (a skin, a preset, nothing playable).
+    /// Files are read on another thread: a big folder, or a slow drive, takes
+    /// its time without holding up the window (see `open_poll`).
     pub fn open_files(&mut self, paths: Vec<PathBuf>, replace: bool) -> bool {
         if let Some(skin) = paths.iter().find(|p| p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "wsz" | "zip"))) {
             self.load_skin(Some(skin.clone()));
@@ -993,24 +1013,84 @@ impl App {
             self.import_presets(&eq.clone());
             return false;
         }
-        let entries: Vec<Entry> = (paths.iter())
-            .flat_map(|p| match playlist::is_list(p) {
-                true => playlist::read_list(p).into_iter().map(|l| self.listed_entry(l)).collect::<Vec<_>>(),
-                false => playlist::expand(std::slice::from_ref(p)).iter().flat_map(|p| crate::longform::entries(p)).collect(),
-            })
-            .collect();
+        if replace {
+            self.opening.clear();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wanted = std::sync::Arc::new(());
+        let still = std::sync::Arc::downgrade(&wanted);
+        let lists = paths.iter().any(|p| playlist::is_list(p));
+        std::thread::spawn(move || {
+            let mut entries = Vec::new();
+            for p in &paths {
+                if playlist::is_list(p) {
+                    entries.extend(playlist::read_list(p).into_iter().take_while(|_| still.strong_count() > 0).map(Self::listed_entry));
+                } else {
+                    entries.extend(playlist::expand(std::slice::from_ref(p)).iter().take_while(|_| still.strong_count() > 0).flat_map(|p| crate::longform::entries(p)));
+                }
+            }
+            let _ = tx.send(entries);
+            crate::backend::wake();
+        });
+        let first = self.opening.is_empty();
+        let ready = if first { rx.recv_timeout(self.open_wait) } else { Err(std::sync::mpsc::RecvTimeoutError::Timeout) };
+        match ready {
+            Ok(entries) => self.opened(entries, replace, lists),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                self.opening.push_back(Opening { rx, replace, lists, _wanted: wanted });
+                true
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
+        }
+    }
+
+    /// Takes in the files that have been read, in the order they were opened.
+    fn open_poll(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        while let Some(o) = self.opening.front() {
+            let (entries, replace, lists) = match o.rx.try_recv() {
+                Ok(entries) => (entries, o.replace, o.lists),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => (Vec::new(), false, false),
+            };
+            self.opening.pop_front();
+            self.opened(entries, replace, lists);
+        }
+        let shown = self.main.message.as_deref() == Some(tm(LOADING));
+        if !self.opening.is_empty() && self.main.message.is_none() {
+            self.main.message = Some(tm(LOADING).into());
+            self.mark(Kind::Main);
+        } else if self.opening.is_empty() && shown {
+            self.main.message = None;
+            self.mark(Kind::Main);
+        }
+    }
+
+    fn opened(&mut self, entries: Vec<Entry>, replace: bool, lists: bool) -> bool {
         if entries.is_empty() {
-            if paths.iter().any(|p| playlist::is_list(p)) {
+            if lists {
                 self.main.message = Some(tm("EMPTY PLAYLIST").into());
             }
             return false;
         }
-        self.put_entries(entries, replace);
+        self.place_entries(entries, replace);
         true
     }
 
     /// New rows: in place of the playlist (and playing), or after it.
     pub(crate) fn put_entries(&mut self, entries: Vec<Entry>, replace: bool) {
+        if replace {
+            self.opening.clear();
+        } else if !self.opening.is_empty() {
+            // After the files opened before them.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _ = tx.send(entries);
+            return self.opening.push_back(Opening { rx, replace, lists: false, _wanted: Default::default() });
+        }
+        self.place_entries(entries, replace);
+    }
+
+    fn place_entries(&mut self, entries: Vec<Entry>, replace: bool) {
         if replace || self.playlist.entries.is_empty() {
             self.playlist.set(entries);
             self.sync_playlist();
@@ -1027,7 +1107,7 @@ impl App {
     /// link to this app's own server is kept as it is (the session saves
     /// the same `/media/...` paths); any other address plays through the
     /// server like a pasted stream, so saved station lists work.
-    pub(crate) fn listed_entry(&self, l: playlist::Listed) -> Entry {
+    pub(crate) fn listed_entry(l: playlist::Listed) -> Entry {
         match l {
             playlist::Listed::File(p) => Entry::read(&p),
             playlist::Listed::Part { path, start, end } => {
@@ -1623,6 +1703,7 @@ impl App {
             self.main.message = None;
             self.mark(Kind::Main);
         }
+        self.open_poll();
         self.update_poll();
         self.update_tick();
         if self.message_until.is_some_and(|t| Instant::now() >= t) {
@@ -1710,7 +1791,7 @@ impl App {
 
     pub fn busy(&self) -> bool {
         // An update on its way, or a stream being connected: nobody has to touch Gamp for it to go on.
-        self.update_coming || self.main.message.as_ref().is_some_and(|m| m.starts_with(tm(CONNECTING))) || self.save_due.is_some() || self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some()
+        !self.opening.is_empty() || self.update_coming || self.main.message.as_ref().is_some_and(|m| m.starts_with(tm(CONNECTING))) || self.save_due.is_some() || self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some()
     }
 
     // ---- pointer --------------------------------------------------------
@@ -2257,12 +2338,13 @@ impl App {
         }
         let mut p = i.id.strip_prefix("part\u{1f}")?.splitn(3, '\u{1f}');
         let (start, end, path) = (p.next()?.parse().ok()?, p.next()?.parse().ok(), p.next()?);
-        let e = self.listed_entry(playlist::Listed::Part { path: path.into(), start, end });
+        let e = Self::listed_entry(playlist::Listed::Part { path: path.into(), start, end });
         // The part's own name, not the whole file's.
         Some(Entry { title: i.title.clone(), artist: i.artist.clone(), ..e })
     }
 
     fn clear_playlist(&mut self) {
+        self.opening.clear();
         self.player.stop();
         self.playlist.set(Vec::new());
         self.ids.clear();
@@ -3405,6 +3487,60 @@ mod tests {
         app.answered(answer(Ask::OpenFiles { replace: true }, vec![]));
         assert_eq!(app.playlist.entries.len(), 2);
         let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files on a drive that takes its time (here a pipe nothing writes to yet)
+    /// don't hold up the window; what's opened meanwhile keeps its order.
+    #[cfg(unix)]
+    #[test]
+    fn slow_files_dont_hold_up_the_window() {
+        let dir = songs("slow", 2, 5);
+        let slow = dir.join("slow");
+        std::fs::create_dir_all(&slow).unwrap();
+        let pipe = slow.join("00 Pipe.mp3");
+        let answer = |after: u64| {
+            assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+            let pipe = pipe.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(after));
+                let end = std::fs::OpenOptions::new().write(true).open(&pipe);
+                std::fs::remove_file(&pipe).unwrap();
+                drop(end);
+            })
+        };
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_wait = Duration::from_millis(50);
+        let answered = answer(1500);
+        let begun = Instant::now();
+        assert!(app.open_files(vec![slow.clone()], true));
+        assert!(begun.elapsed() < Duration::from_millis(1000), "the window waited {:?}", begun.elapsed());
+        // Added while the first are still being read: they come after them.
+        app.open_files(vec![dir.join("02 Song 1.wav")], false);
+        app.put_entries(vec![Entry::remote("/media/x".into(), "Link".into(), String::new(), None, false)], false);
+        app.tick();
+        assert!(app.playlist.entries.is_empty() && app.busy());
+        assert_eq!(app.main.message.as_deref(), Some(LOADING));
+        answered.join().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !app.opening.is_empty() && Instant::now() < until {
+            app.tick();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let rows: Vec<String> = app.playlist.entries.iter().map(|e| e.title.clone()).collect();
+        assert_eq!((rows.len(), rows[0].as_str(), rows[2].as_str()), (3, "00 Pipe", "Link"), "{rows:?}");
+        assert_ne!(app.main.message.as_deref(), Some(LOADING));
+
+        // Something else opened in its place, or the list cleared: it isn't waited for.
+        let answered = answer(300);
+        app.open_files(vec![slow.clone()], true);
+        app.open_wait = Duration::from_secs(10);
+        app.open_files(vec![dir.join("02 Song 1.wav")], true);
+        answered.join().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        app.tick();
+        assert_eq!(app.playlist.entries.len(), 1);
+        assert_ne!(app.playlist.entries[0].title, "00 Pipe");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
