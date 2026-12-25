@@ -102,7 +102,7 @@ impl ApplicationHandler<UserEvent> for Shell {
             self.app.open_windows(el);
             // Did an update we quit for install? Is there a newer Gamp?
             // (Quietly; it says so if there is.)
-            self.app.update_now = std::env::args().any(|a| a == "--update");
+            self.app.update_now = std::env::args_os().any(|a| a == "--update");
             if self.app.update_now {
                 self.app.update_check(true);
             } else if std::env::var_os("GAMP_NO_UPDATE_CHECK").is_none() {
