@@ -10,8 +10,10 @@
 //! beats, time).
 
 mod presets;
+mod scenes;
 
 pub use presets::PRESETS;
+pub use scenes::Scene;
 
 /// What the music is doing, normalised so that "usual" is about 1.0
 /// (MilkDrop's convention).
@@ -29,6 +31,15 @@ pub struct Features {
     pub beat: bool,
     /// Overall loudness, 0..~1.
     pub vol: f32,
+    /// A hit in the mids (a snare, a clap), as `beat` is one in the bass.
+    pub snare: bool,
+    /// 1 at a hit of the bass, the mids or the treble, gone in a moment.
+    pub kick: f32,
+    pub snap: f32,
+    pub hat: f32,
+    /// Clocks that the bass and the mids push along: what moves by these moves with the music.
+    pub drive: f32,
+    pub flow: f32,
 }
 
 #[derive(Default)]
@@ -36,6 +47,10 @@ struct Listener {
     long: [f32; 3],
     att: [f32; 3],
     last_beat: f32,
+    last_hit: [f32; 3],
+    env: [f32; 3],
+    drive: f32,
+    flow: f32,
 }
 
 impl Listener {
@@ -62,6 +77,21 @@ impl Listener {
             self.last_beat = time;
         }
         (rel, self.att, beat, vol)
+    }
+
+    /// The hits and clocks, from what was just heard.
+    fn follow(&mut self, rel: [f32; 3], beat: bool, time: f32, dt: f32) -> bool {
+        let hit = |s: &Self, i: usize, over: f32, gap: f32| rel[i] > over * s.att[i].max(0.5) && time - s.last_hit[i] > gap;
+        let (snare, hat) = (hit(self, 1, 1.3, 0.16), hit(self, 2, 1.2, 0.09));
+        for (i, (on, gone)) in [(beat, 0.22), (snare, 0.16), (hat, 0.09)].into_iter().enumerate() {
+            self.env[i] = if on { 1.0 } else { self.env[i] * (-dt / gone).exp() };
+            if on {
+                self.last_hit[i] = time;
+            }
+        }
+        self.drive += dt * (0.3 + 0.55 * self.att[0].min(2.0) + 1.9 * self.env[0]);
+        self.flow += dt * (0.3 + 0.6 * self.att[1].min(2.0) + 1.5 * self.env[1]);
+        snare
     }
 }
 
@@ -124,6 +154,9 @@ pub struct Params {
     /// kaleidoscope). It feeds the next frame, so trails turn symmetric too.
     pub mirror: u8,
     pub shapes: [Shape; 2],
+    /// A picture of its own over the feedback, and how strongly.
+    pub scene: Scene,
+    pub scene_alpha: f32,
 }
 
 impl Default for Params {
@@ -160,6 +193,8 @@ impl Default for Params {
             wrap: true,
             mirror: 0,
             shapes: [Shape::default(); 2],
+            scene: Scene::None,
+            scene_alpha: 1.0,
         }
     }
 }
@@ -206,6 +241,7 @@ pub struct GDrop {
     changed_at: f32,
     pub out: Vec<u32>,
     params: Params,
+    stage: scenes::Stage,
 }
 
 impl GDrop {
@@ -227,6 +263,7 @@ impl GDrop {
             changed_at: 0.0,
             out: Vec::new(),
             params: Params::default(),
+            stage: Default::default(),
         };
         g.resize(w, h);
         g
@@ -350,7 +387,10 @@ impl GDrop {
         self.time += dt;
         self.frame += 1;
         let (rel, att, beat, vol) = self.listener.hear(spectrum, rate, self.time, dt);
-        let f = Features { time: self.time, frame: self.frame, bass: rel[0], mid: rel[1], treb: rel[2], bass_att: att[0], mid_att: att[1], treb_att: att[2], beat, vol };
+        let snare = self.listener.follow(rel, beat, self.time, dt);
+        let [kick, snap, hat] = self.listener.env;
+        let (drive, flow) = (self.listener.drive, self.listener.flow);
+        let f = Features { time: self.time, frame: self.frame, bass: rel[0], mid: rel[1], treb: rel[2], bass_att: att[0], mid_att: att[1], treb_att: att[2], beat, vol, snare, kick, snap, hat, drive, flow };
         // Change by itself every 20-40 s, preferably on a beat.
         if self.auto && self.time - self.changed_at > 20.0 && (beat || self.time - self.changed_at > 40.0) {
             self.random(false);
@@ -389,6 +429,10 @@ impl GDrop {
             }
         }
         self.draw_wave(wave, spectrum, &p);
+        let mut stage = std::mem::take(&mut self.stage);
+        let mut cv = scenes::Canvas { buf: &mut self.buf, w: self.w, h: self.h };
+        stage.draw(p.scene, &f, dt, p.scene_alpha, &|b, bars| band(spectrum, b, bars), &mut cv);
+        self.stage = stage;
         self.mirror(p.mirror);
         let _ = blend;
         self.present(&p);
@@ -484,11 +528,7 @@ impl GDrop {
         let c = p.wave;
         let a = p.wave_alpha;
         // Bar modes: log-spaced bands, so the bass doesn't fill half of them.
-        let m = spectrum.len().max(1);
-        let band = |b: usize, bars: usize| {
-            let (lo, hi) = ((m as f32).powf(b as f32 / bars as f32) as usize, (m as f32).powf((b + 1) as f32 / bars as f32) as usize);
-            spectrum.get(lo.min(m - 1)..hi.clamp(lo + 1, m)).unwrap_or(&[]).iter().fold(0.0f32, |a, s| a.max(*s)).sqrt() * p.wave_scale
-        };
+        let band = |b: usize, bars: usize| band(spectrum, b, bars) * p.wave_scale;
         let shade = |b: usize, bars: usize| if p.wave_span > 0.0 { hue(p.wave_hue + p.wave_span * b as f32 / bars as f32) } else { c };
         let pts: Vec<(f32, f32)> = match p.wave_mode {
             // A circle that breathes with the waveform.
@@ -751,6 +791,13 @@ impl GDrop {
     }
 }
 
+/// How loud band `b` of `bars` is, low to high.
+fn band(spectrum: &[f32], b: usize, bars: usize) -> f32 {
+    let m = spectrum.len().max(1);
+    let (lo, hi) = ((m as f32).powf(b as f32 / bars as f32) as usize, (m as f32).powf((b + 1) as f32 / bars as f32) as usize);
+    spectrum.get(lo.min(m - 1)..hi.clamp(lo + 1, m)).unwrap_or(&[]).iter().fold(0.0f32, |a, s| a.max(*s)).sqrt()
+}
+
 /// The same "random" number (0..1) every time for the same two.
 fn noise(a: f32, b: f32) -> f32 {
     ((a * 12.9898 + b * 78.233).sin() * 43758.547).rem_euclid(1.0)
@@ -789,6 +836,10 @@ fn lerp_params(a: &Params, b: &Params, t: f32) -> Params {
     o.border = lerp(a.border, b.border, t);
     o.border_color = lerp3(a.border_color, b.border_color, t);
     o.gamma = lerp(a.gamma, b.gamma, t);
+    // One picture goes, then the other comes.
+    if a.scene != b.scene {
+        o.scene_alpha *= (t * 2.0 - 1.0).abs();
+    }
     o
 }
 
@@ -823,6 +874,49 @@ mod tests {
             assert!(lit > 96 * 72 / 50, "preset {} ({}) is too dark: {lit}", i, p.name);
             assert!(g.out.iter().all(|p| p >> 24 == 0xFF));
         }
+    }
+
+    /// The big scenes answer to a hit in the bass, the mids and the treble, each on its own.
+    #[test]
+    fn scenes_follow_the_music() {
+        let play = |i: usize, band: Option<std::ops::Range<usize>>| {
+            let mut g = GDrop::new(96, 72);
+            g.auto = false;
+            g.select(i, true);
+            let wave = vec![0.0; 512];
+            for n in 0..100 {
+                let mut spec = vec![0.02f32; 512];
+                if let Some(b) = band.clone().filter(|_| n >= 90) {
+                    spec[b].fill(0.6);
+                }
+                g.render(&wave, &spec, 48000, 1.0 / 30.0);
+            }
+            g.out.clone()
+        };
+        let differ = |a: &[u32], b: &[u32]| {
+            let d = |a: u32, b: u32| [16, 8, 0].iter().map(|s| ((a >> s & 0xFF) as i32 - (b >> s & 0xFF) as i32).abs()).sum::<i32>();
+            a.iter().zip(b).filter(|(a, b)| d(**a, **b) > 24).count()
+        };
+        let scene = |p: &Preset| {
+            let mut params = Params::default();
+            (p.frame)(&Features::default(), &mut params);
+            params.scene != Scene::None
+        };
+        let scenes: Vec<usize> = (0..PRESETS.len()).filter(|&i| scene(&PRESETS[i])).collect();
+        assert_eq!(scenes.len(), 11);
+        let dull: Vec<String> = std::thread::scope(|s| {
+            let jobs: Vec<_> = (scenes.iter())
+                .map(|&i| {
+                    s.spawn(move || {
+                        let still = play(i, None);
+                        let bands = [("bass", 1..5), ("mids", 8..40), ("treble", 60..300)];
+                        bands.map(|(what, band)| (what, differ(&still, &play(i, Some(band))))).into_iter().filter(|(_, n)| *n <= 40).map(|(what, n)| format!("{}: the {what} change {n} points", PRESETS[i].name)).collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+        });
+        assert!(dull.is_empty(), "{dull:#?}");
     }
 
     #[test]

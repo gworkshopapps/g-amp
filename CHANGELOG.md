@@ -2,6 +2,12 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- **GAMP Modern**, a new look for the same windows (right-click › Skins). GAMP Classic stays, and the light line down its windows no longer breaks off at the title bars.
+- G-Drop: eight new visuals (Acid Tunnel, Third Eye, Liquid Acid, Fractal Bloom, Cymatics, Thousand Eyes, Electric Storm, Stardust Vortex) in place of the simple shapes, and new Fireworks, Digital Rain and Neon Rain. Bass, mids and treble each move something of their own.
+- Sign-ins to servers, Spotify and ListenBrainz are encrypted on your computer, with the key in the Mac's keychain, Windows' Credential Manager or the Linux keyring. The ones you have are taken over by themselves.
+
 ## 0.3.51 (2026-12-25)
 
 - Opening a big folder, or files on a slow drive, no longer freezes the window: Gamp reads them in the background and says LOADING FILES.

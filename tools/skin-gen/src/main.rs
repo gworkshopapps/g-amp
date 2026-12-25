@@ -1,8 +1,8 @@
 // "But now, O LORD, thou art our father; we are the clay, and thou our potter; and we all are the work of thy hand." Isaiah 64:8 (KJV)
-//! Draws GAMP Classic, Gamp's default skin, as a standard Winamp 2 `.wsz`
-//! (so it is also a valid skin for any Winamp-compatible player).
+//! Draws Gamp's own skins, GAMP Modern and GAMP Classic, as standard Winamp 2
+//! `.wsz` files (so they also work in any Winamp-compatible player).
 //!
-//!     cargo run -p skin-gen            # writes assets/skins/gamp-classic.wsz
+//!     cargo run -p skin-gen            # writes assets/skins/*.wsz
 //!     cargo run -p skin-gen -- out/    # also writes each bitmap as PNG
 
 mod draw;
@@ -12,38 +12,112 @@ use std::io::Write;
 
 use draw::{Canvas, Rgb, mix, text_width};
 
-// ---- palette -----------------------------------------------------------
+// ---- the two looks -------------------------------------------------------
 
-const BODY: Rgb = [46, 46, 72];
-const BODY_HI: Rgb = [86, 86, 128];
-const BODY_LO: Rgb = [16, 16, 26];
-const BODY_DARK: Rgb = [30, 30, 48];
-const LCD: Rgb = [0, 0, 0];
-const LCD_EDGE_HI: Rgb = [70, 70, 104];
-const GREEN: Rgb = [44, 236, 60];
-const GREEN_DIM: Rgb = [18, 54, 24];
-const AMBER: Rgb = [255, 178, 30];
-const AMBER_HI: Rgb = [255, 226, 120];
-const AMBER_LO: Rgb = [176, 96, 10];
-const GREY_LINE: Rgb = [110, 110, 140];
-const GREY_LINE_LO: Rgb = [58, 58, 84];
-const BTN: Rgb = [70, 70, 106];
-const BTN_HI: Rgb = [128, 128, 176];
-const BTN_LO: Rgb = [14, 14, 22];
-const BTN_DOWN: Rgb = [44, 44, 68];
-const ICON: Rgb = [232, 232, 248];
-const LABEL: Rgb = [176, 176, 204];
+struct Theme {
+    /// The newer look: rounded buttons, one fine line in the title bars, glass.
+    fine: bool,
+    body: Rgb,
+    body_hi: Rgb,
+    body_lo: Rgb,
+    body_dark: Rgb,
+    lcd: Rgb,
+    lcd_edge_hi: Rgb,
+    green: Rgb,
+    green_dim: Rgb,
+    amber: Rgb,
+    amber_hi: Rgb,
+    amber_lo: Rgb,
+    grey_line: Rgb,
+    grey_line_lo: Rgb,
+    btn: Rgb,
+    btn_hi: Rgb,
+    btn_lo: Rgb,
+    btn_down: Rgb,
+    icon: Rgb,
+    label: Rgb,
+}
+
+/// GAMP Classic, the look of 1998.
+const CLASSIC: Theme = Theme {
+    fine: false,
+    body: [46, 46, 72],
+    body_hi: [86, 86, 128],
+    body_lo: [16, 16, 26],
+    body_dark: [30, 30, 48],
+    lcd: [0, 0, 0],
+    lcd_edge_hi: [70, 70, 104],
+    green: [44, 236, 60],
+    green_dim: [18, 54, 24],
+    amber: [255, 178, 30],
+    amber_hi: [255, 226, 120],
+    amber_lo: [176, 96, 10],
+    grey_line: [110, 110, 140],
+    grey_line_lo: [58, 58, 84],
+    btn: [70, 70, 106],
+    btn_hi: [128, 128, 176],
+    btn_lo: [14, 14, 22],
+    btn_down: [44, 44, 68],
+    icon: [232, 232, 248],
+    label: [176, 176, 204],
+};
+
+/// Gamp's own: the same windows, freshly drawn.
+const MODERN: Theme = Theme {
+    fine: true,
+    body: [41, 43, 51],
+    body_hi: [74, 78, 92],
+    body_lo: [13, 14, 18],
+    body_dark: [27, 28, 34],
+    lcd: [7, 10, 13],
+    lcd_edge_hi: [58, 62, 74],
+    green: [98, 240, 176],
+    green_dim: [24, 58, 48],
+    amber: [255, 164, 56],
+    amber_hi: [255, 206, 132],
+    amber_lo: [158, 88, 22],
+    grey_line: [84, 88, 104],
+    grey_line_lo: [84, 88, 104],
+    btn: [62, 65, 77],
+    btn_hi: [108, 113, 132],
+    btn_lo: [17, 18, 23],
+    btn_down: [34, 35, 42],
+    icon: [226, 230, 240],
+    label: [150, 156, 174],
+};
+
+thread_local!(static THEME: std::cell::Cell<&'static Theme> = const { std::cell::Cell::new(&CLASSIC) });
+
+/// The look being drawn.
+fn t() -> &'static Theme {
+    THEME.get()
+}
 
 // ---- shared pieces -------------------------------------------------------
 
 /// A raised button face.
 fn button(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, down: bool) {
-    c.rect(x, y, w, h, if down { BTN_DOWN } else { BTN });
-    c.vgrad(x + 1, y + 1, w - 2, h / 2, if down { BTN_DOWN } else { mix(BTN, BTN_HI, 0.35) }, if down { BTN_DOWN } else { BTN });
+    if t().fine {
+        return fine_button(c, x, y, w, h, down);
+    }
+    c.rect(x, y, w, h, if down { t().btn_down } else { t().btn });
+    c.vgrad(x + 1, y + 1, w - 2, h / 2, if down { t().btn_down } else { mix(t().btn, t().btn_hi, 0.35) }, if down { t().btn_down } else { t().btn });
     if down {
-        c.sunken(x, y, w, h, BTN_HI, BTN_LO);
+        c.sunken(x, y, w, h, t().btn_hi, t().btn_lo);
     } else {
-        c.raised(x, y, w, h, BTN_HI, BTN_LO);
+        c.raised(x, y, w, h, t().btn_hi, t().btn_lo);
+    }
+}
+
+/// A button of the newer look: light from above, the corners rounded off.
+fn fine_button(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, down: bool) {
+    let (top, bottom) = if down { (t().btn_lo, t().btn_down) } else { (mix(t().btn, t().btn_hi, 0.32), mix(t().btn, t().btn_lo, 0.18)) };
+    c.vgrad(x, y, w, h, top, bottom);
+    let line = mix(t().body_lo, t().btn, 0.12);
+    c.raised(x, y, w, h, line, line);
+    c.hline(x + 2, y + 1, w - 4, if down { t().btn_lo } else { mix(t().btn, t().btn_hi, 0.8) });
+    for (cx, cy) in [(x, y), (x + w - 1, y), (x, y + h - 1), (x + w - 1, y + h - 1)] {
+        c.px(cx, cy, mix(t().body, t().body_dark, 0.5));
     }
 }
 
@@ -52,31 +126,47 @@ fn grooves(c: &mut Canvas, x: i32, y: i32, w: i32, active: bool) {
     if w <= 0 {
         return;
     }
-    let (hi, lo) = if active { (AMBER_HI, AMBER_LO) } else { (GREY_LINE, GREY_LINE_LO) };
+    let (hi, lo) = if active { (t().amber_hi, t().amber_lo) } else { (t().grey_line, t().grey_line_lo) };
+    if t().fine {
+        // Two fine lines, close together.
+        let c2 = if active { t().amber } else { t().grey_line };
+        c.hline(x, y + 1, w, mix(t().body, c2, if active { 0.85 } else { 0.7 }));
+        c.hline(x, y + 3, w, mix(t().body, c2, if active { 0.4 } else { 0.35 }));
+        return;
+    }
     for (dy, col) in [(0, hi), (1, lo), (3, hi), (4, lo)] {
         c.hline(x, y + dy, w, col);
     }
 }
 
+/// The light left and dark right side of a window, through its title bar too.
+fn sides(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
+    c.vline(x, y, h, t().body_hi);
+    c.vline(x + w - 1, y, h, t().body_lo);
+}
+
 /// A title bar: grooves either side of centred text.
 fn title_bar(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, text: &str, active: bool, left_pad: i32, right_pad: i32) {
-    c.vgrad(x, y, w, h, mix(BODY, BODY_HI, 0.25), BODY);
-    c.hline(x, y, w, BODY_HI);
-    c.hline(x, y + h - 1, w, BODY_LO);
+    c.vgrad(x, y, w, h, mix(t().body, t().body_hi, 0.25), t().body);
+    c.hline(x, y, w, t().body_hi);
+    c.hline(x, y + h - 1, w, t().body_lo);
+    if left_pad > 0 {
+        sides(c, x, y, w, h);
+    }
     let tw = text_width(text);
     let tx = x + (w - tw) / 2;
     let gy = y + h / 2 - 2;
     grooves(c, x + left_pad, gy, tx - 4 - (x + left_pad), active);
     grooves(c, tx + tw + 4, gy, x + w - right_pad - (tx + tw + 4), active);
-    c.text(tx, y + (h - 5) / 2, text, if active { AMBER } else { LABEL });
+    c.text(tx, y + (h - 5) / 2, text, if active { t().amber } else { t().label });
 }
 
 /// A title-bar piece with unbroken grooves from `from` to `to` (relative),
 /// so tiles join seamlessly.
 fn bar_piece(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, active: bool, from: i32, to: i32) {
-    c.vgrad(x, y, w, h, mix(BODY, BODY_HI, 0.25), BODY);
-    c.hline(x, y, w, BODY_HI);
-    c.hline(x, y + h - 1, w, BODY_LO);
+    c.vgrad(x, y, w, h, mix(t().body, t().body_hi, 0.25), t().body);
+    c.hline(x, y, w, t().body_hi);
+    c.hline(x, y + h - 1, w, t().body_lo);
     grooves(c, x + from, y + h / 2 - 2, to - from, active);
 }
 
@@ -85,32 +175,34 @@ fn bar_piece(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, active: bool, from:
 /// the window's contents start, so every title bar is the same height.
 fn top_piece(c: &mut Canvas, x: i32, y: i32, w: i32, active: bool, from: i32, to: i32) {
     bar_piece(c, x, y, w, 14, active, from, to);
-    c.rect(x, y + 14, w, 6, BODY);
+    c.rect(x, y + 14, w, 6, t().body);
 }
 
 /// A bottom-edge piece: lines only along the top and bottom, plus the
 /// outer side for corners, so tiles join without seams.
 fn edge_piece(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, left: bool, right: bool) {
-    c.vgrad(x, y, w, h, BODY, BODY_DARK);
-    c.hline(x, y, w, BODY_HI);
-    c.hline(x, y + h - 1, w, BODY_LO);
+    c.vgrad(x, y, w, h, t().body, t().body_dark);
+    c.hline(x, y, w, t().body_hi);
+    c.hline(x, y + h - 1, w, t().body_lo);
     if left {
-        c.vline(x, y, h, BODY_HI);
+        c.vline(x, y, h, t().body_hi);
     }
     if right {
-        c.vline(x + w - 1, y, h, BODY_LO);
+        c.vline(x + w - 1, y, h, t().body_lo);
     }
 }
 
 /// A 9×9 title-bar button with a symbol.
 fn small_button(c: &mut Canvas, x: i32, y: i32, symbol: &[&str], down: bool) {
-    c.rect(x, y, 9, 9, if down { BTN_DOWN } else { BTN });
-    if down {
-        c.sunken(x, y, 9, 9, BTN_HI, BTN_LO);
+    c.rect(x, y, 9, 9, if down { t().btn_down } else { t().btn });
+    if t().fine {
+        fine_button(c, x, y, 9, 9, down);
+    } else if down {
+        c.sunken(x, y, 9, 9, t().btn_hi, t().btn_lo);
     } else {
-        c.raised(x, y, 9, 9, BTN_HI, BTN_LO);
+        c.raised(x, y, 9, 9, t().btn_hi, t().btn_lo);
     }
-    c.pattern(x + 2, y + 2, symbol, ICON, ICON);
+    c.pattern(x + 2, y + 2, symbol, t().icon, t().icon);
 }
 
 const SYM_CLOSE: &[&str] = &["#...#", ".#.#.", "..#..", ".#.#.", "#...#"];
@@ -121,14 +213,14 @@ const SYM_MENU: &[&str] = &["#####", ".....", "#####", ".....", "#####"];
 
 /// A sunken black display area.
 fn lcd(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
-    c.rect(x, y, w, h, LCD);
-    c.sunken(x - 1, y - 1, w + 2, h + 2, LCD_EDGE_HI, BODY_LO);
+    c.rect(x, y, w, h, t().lcd);
+    c.sunken(x - 1, y - 1, w + 2, h + 2, t().lcd_edge_hi, t().body_lo);
 }
 
 /// The window body with a bevelled edge.
 fn body(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
-    c.vgrad(x, y, w, h, BODY, BODY_DARK);
-    c.raised(x, y, w, h, BODY_HI, BODY_LO);
+    c.vgrad(x, y, w, h, t().body, t().body_dark);
+    c.raised(x, y, w, h, t().body_hi, t().body_lo);
 }
 
 // ---- seven-segment digits (NUMBERS.BMP) ----------------------------------
@@ -137,11 +229,11 @@ fn body(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
 const SEGMENTS: [&str; 10] = ["abcdef", "bc", "abged", "abgcd", "fgbc", "afgcd", "afgedc", "abc", "abcdefg", "abcdfg"];
 
 fn digit(c: &mut Canvas, x: i32, y: i32, d: Option<usize>) {
-    c.rect(x, y, 9, 13, LCD);
+    c.rect(x, y, 9, 13, t().lcd);
     let lit = d.map(|d| SEGMENTS[d]).unwrap_or("");
     let seg = |c: &mut Canvas, s: char, on: bool| {
-        // Unlit segments only just show, like a real LCD.
-        let col = if on { GREEN } else { [10, 26, 12] };
+        // Unlit segments only just show, like a real t().lcd.
+        let col = if on { t().green } else { mix(t().lcd, t().green, 0.07) };
         match s {
             'a' => c.rect(x + 2, y, 5, 2, col),
             'g' => {
@@ -162,15 +254,15 @@ fn digit(c: &mut Canvas, x: i32, y: i32, d: Option<usize>) {
 }
 
 fn numbers(ex: bool) -> Canvas {
-    let mut c = Canvas::new(if ex { 108 } else { 90 }, 13, LCD);
+    let mut c = Canvas::new(if ex { 108 } else { 90 }, 13, t().lcd);
     for d in 0..10 {
         digit(&mut c, d as i32 * 9, 0, Some(d));
     }
     if ex {
         digit(&mut c, 90, 0, None);
-        c.rect(90, 0, 9, 13, LCD);
-        c.rect(99, 0, 9, 13, LCD);
-        c.rect(101, 6, 5, 1, GREEN);
+        c.rect(90, 0, 9, 13, t().lcd);
+        c.rect(99, 0, 9, 13, t().lcd);
+        c.rect(101, 6, 5, 1, t().green);
     }
     c
 }
@@ -178,12 +270,12 @@ fn numbers(ex: bool) -> Canvas {
 // ---- TEXT.BMP --------------------------------------------------------------
 
 fn text_bmp(font: &serde_json::Map<String, serde_json::Value>) -> Canvas {
-    let mut c = Canvas::new(155, 18, LCD);
+    let mut c = Canvas::new(155, 18, t().lcd);
     for (ch, pos) in font {
         let (row, col) = (pos[0].as_i64().unwrap() as i32, pos[1].as_i64().unwrap() as i32);
         let ch = ch.chars().next().unwrap();
         // Glyphs 4 wide sit at the cell's left; 5-wide fill it.
-        c.pattern(col * 5, row * 6, font::glyph(ch), GREEN, GREEN);
+        c.pattern(col * 5, row * 6, font::glyph(ch), t().green, t().green);
     }
     c
 }
@@ -210,29 +302,29 @@ fn tiny(c: &mut Canvas, x: i32, y: i32, s: &str, col: Rgb) {
 // ---- MAIN.BMP --------------------------------------------------------------
 
 fn main_bmp() -> Canvas {
-    let mut c = Canvas::new(275, 116, BODY);
+    let mut c = Canvas::new(275, 116, t().body);
     body(&mut c, 0, 0, 275, 116);
     // The display: time and visualizer on the left, song info on the right.
     lcd(&mut c, 22, 22, 81, 39);
     lcd(&mut c, 110, 24, 156, 12);
     lcd(&mut c, 110, 41, 18, 9);
     lcd(&mut c, 155, 41, 13, 9);
-    c.text(130, 43, "KBPS", LABEL);
-    c.text(170, 43, "KHZ", LABEL);
+    c.text(130, 43, "KBPS", t().label);
+    c.text(170, 43, "KHZ", t().label);
     // Slider, button and position grooves are drawn by their own sprites;
     // a soft shelf under the transport buttons.
-    c.hline(10, 84, 255, BODY_LO);
-    c.hline(10, 85, 255, mix(BODY, BODY_HI, 0.4));
+    c.hline(10, 84, 255, t().body_lo);
+    c.hline(10, 85, 255, mix(t().body, t().body_hi, 0.4));
     // The logo (about box) in the corner: a small pixel G.
     let g = ["..###.", ".#...#", "#.....", "#..###", "#....#", ".#...#", "..###."];
-    c.pattern(255, 94, &g, AMBER, AMBER);
+    c.pattern(255, 94, &g, t().amber, t().amber);
     c
 }
 
 // ---- TITLEBAR.BMP ----------------------------------------------------------
 
 fn titlebar_bmp() -> Canvas {
-    let mut c = Canvas::new(344, 87, BODY);
+    let mut c = Canvas::new(344, 87, t().body);
     for (y, active) in [(0, true), (15, false), (57, true), (72, false)] {
         title_bar(&mut c, 27, y, 275, 14, "GAMP", active, 18, 34);
         // The options and minimize buttons are part of the bar (only
@@ -243,13 +335,13 @@ fn titlebar_bmp() -> Canvas {
     // Shade mode bars (with a mini display).
     for (y, active) in [(29, true), (42, false)] {
         title_bar(&mut c, 27, y, 275, 14, "", active, 18, 34);
-        c.rect(27 + 79, y + 3, 38, 8, LCD);
-        c.rect(27 + 125, y + 3, 30, 8, LCD);
+        c.rect(27 + 79, y + 3, 38, 8, t().lcd);
+        c.rect(27 + 125, y + 3, 30, 8, t().lcd);
         for (i, sym) in [&["#....", "#.#..", "###..", "#.#..", "#...."][..], &["#....", "##...", "###..", "##...", "#...."], &["#.#..", "#.#..", "#.#..", "#.#..", "#.#.."], &["###..", "###..", "###..", ".....", "....."], &["#...#", "#..##", "#.###", "#..##", "#...#"], &["..#..", ".###.", "#####", ".....", "#####"]].iter().enumerate() {
             let xs = [169, 176, 186, 195, 204, 215][i];
-            c.pattern(27 + xs + 1, y + 4, sym, if active { ICON } else { LABEL }, ICON);
+            c.pattern(27 + xs + 1, y + 4, sym, if active { t().icon } else { t().label }, t().icon);
         }
-        c.rect(27 + 226, y + 4, 17, 7, LCD);
+        c.rect(27 + 226, y + 4, 17, 7, t().lcd);
     }
     small_button(&mut c, 0, 0, SYM_MENU, false);
     small_button(&mut c, 0, 9, SYM_MENU, true);
@@ -262,15 +354,15 @@ fn titlebar_bmp() -> Canvas {
     small_button(&mut c, 0, 27, SYM_UNSHADE, false);
     small_button(&mut c, 9, 27, SYM_UNSHADE, true);
     // Shade position slider.
-    c.rect(0, 36, 17, 7, LCD);
-    c.hline(0, 39, 17, GREEN_DIM);
+    c.rect(0, 36, 17, 7, t().lcd);
+    c.hline(0, 39, 17, t().green_dim);
     for x in [17, 20, 23] {
-        c.rect(x, 36, 3, 7, AMBER);
+        c.rect(x, 36, 3, 7, t().amber);
     }
     // The clutter bar (O A I D V), normal and disabled, and lit letters.
-    for (x, col) in [(304, LABEL), (312, GREY_LINE_LO)] {
-        c.rect(x, 0, 8, 43, BODY_DARK);
-        c.raised(x, 0, 8, 43, BODY_HI, BODY_LO);
+    for (x, col) in [(304, t().label), (312, t().grey_line_lo)] {
+        c.rect(x, 0, 8, 43, t().body_dark);
+        c.raised(x, 0, 8, 43, t().body_hi, t().body_lo);
         for (i, l) in ["O", "A", "I", "D", "V"].iter().enumerate() {
             let y = [3, 11, 18, 25, 33][i];
             c.pattern(x + 2, y + 1, &mini(l), col, col);
@@ -278,8 +370,8 @@ fn titlebar_bmp() -> Canvas {
     }
     for (i, l) in ["O", "A", "I", "D", "V"].iter().enumerate() {
         let (x, y, h) = [(304, 47, 8), (312, 55, 7), (320, 62, 7), (328, 69, 8), (336, 77, 7)][i];
-        c.rect(x, y, 8, h, BTN_DOWN);
-        c.pattern(x + 2, y + 1, &mini(l), AMBER, AMBER);
+        c.rect(x, y, 8, h, t().btn_down);
+        c.pattern(x + 2, y + 1, &mini(l), t().amber, t().amber);
     }
     c
 }
@@ -298,7 +390,7 @@ fn mini(l: &str) -> Vec<&'static str> {
 // ---- CBUTTONS.BMP ----------------------------------------------------------
 
 fn cbuttons_bmp() -> Canvas {
-    let mut c = Canvas::new(136, 36, BODY);
+    let mut c = Canvas::new(136, 36, t().body);
     let icons: [&[&str]; 6] = [
         &["#....#", "#...##", "#..###", "#.####", "#..###", "#...##", "#....#"],
         &["#....", "##...", "###..", "####.", "###..", "##...", "#...."],
@@ -315,7 +407,7 @@ fn cbuttons_bmp() -> Canvas {
             let iw = icon[0].len() as i32;
             let ih = icon.len() as i32;
             let o = down as i32;
-            c.pattern(x + (w - iw) / 2 + o, y + (h - ih) / 2 + o, icon, ICON, ICON);
+            c.pattern(x + (w - iw) / 2 + o, y + (h - ih) / 2 + o, icon, t().icon, t().icon);
         }
     }
     c
@@ -324,38 +416,38 @@ fn cbuttons_bmp() -> Canvas {
 // ---- small state sprites ---------------------------------------------------
 
 fn playpaus_bmp() -> Canvas {
-    let mut c = Canvas::new(48, 9, LCD);
-    c.pattern(1, 1, &["#....", "##...", "###..", "####.", "###..", "##...", "#...."], GREEN, GREEN);
-    c.pattern(10, 1, &["##.##", "##.##", "##.##", "##.##", "##.##", "##.##", "##.##"], AMBER, AMBER);
-    c.rect(20, 2, 5, 5, LABEL);
-    c.rect(36, 0, 3, 9, LCD);
-    c.rect(39, 0, 9, 9, LCD);
-    c.rect(40, 2, 1, 5, GREEN);
+    let mut c = Canvas::new(48, 9, t().lcd);
+    c.pattern(1, 1, &["#....", "##...", "###..", "####.", "###..", "##...", "#...."], t().green, t().green);
+    c.pattern(10, 1, &["##.##", "##.##", "##.##", "##.##", "##.##", "##.##", "##.##"], t().amber, t().amber);
+    c.rect(20, 2, 5, 5, t().label);
+    c.rect(36, 0, 3, 9, t().lcd);
+    c.rect(39, 0, 9, 9, t().lcd);
+    c.rect(40, 2, 1, 5, t().green);
     c
 }
 
 fn monoster_bmp() -> Canvas {
-    let mut c = Canvas::new(56, 24, BODY);
+    let mut c = Canvas::new(56, 24, t().body);
     for (y, lit) in [(0, true), (12, false)] {
-        let col = if lit { GREEN } else { GREEN_DIM };
-        c.rect(0, y, 29, 12, LCD);
+        let col = if lit { t().green } else { t().green_dim };
+        c.rect(0, y, 29, 12, t().lcd);
         tiny(&mut c, 2, y + 4, "STEREO", col);
-        c.rect(29, y, 27, 12, LCD);
+        c.rect(29, y, 27, 12, t().lcd);
         tiny(&mut c, 34, y + 4, "MONO", col);
     }
     c
 }
 
 fn posbar_bmp() -> Canvas {
-    let mut c = Canvas::new(307, 10, BODY);
-    c.rect(0, 0, 248, 10, BODY_DARK);
-    c.sunken(0, 2, 248, 6, BODY_HI, BODY_LO);
-    c.hline(1, 4, 246, mix(BODY_DARK, BODY_LO, 0.5));
+    let mut c = Canvas::new(307, 10, t().body);
+    c.rect(0, 0, 248, 10, t().body_dark);
+    c.sunken(0, 2, 248, 6, t().body_hi, t().body_lo);
+    c.hline(1, 4, 246, mix(t().body_dark, t().body_lo, 0.5));
     for (x, sel) in [(248, false), (278, true)] {
         button(&mut c, x, 0, 29, 10, sel);
-        c.rect(x + 5, 3, 19, 4, if sel { AMBER_HI } else { AMBER });
-        c.hline(x + 5, 3, 19, AMBER_HI);
-        c.hline(x + 5, 6, 19, AMBER_LO);
+        c.rect(x + 5, 3, 19, 4, if sel { t().amber_hi } else { t().amber });
+        c.hline(x + 5, 3, 19, t().amber_hi);
+        c.hline(x + 5, 6, 19, t().amber_lo);
     }
     c
 }
@@ -364,50 +456,50 @@ fn posbar_bmp() -> Canvas {
 fn slider_frames(balance: bool) -> Canvas {
     let (w, x0) = if balance { (47, 9) } else { (68, 0) };
     let fw = if balance { 38 } else { 68 };
-    let mut c = Canvas::new(w, 433, BODY);
+    let mut c = Canvas::new(w, 433, t().body);
     for i in 0..28 {
         let y = i * 15;
-        let t = i as f32 / 27.0;
-        c.rect(x0, y, fw, 13, BODY_DARK);
-        c.sunken(x0, y + 3, fw, 7, BODY_HI, BODY_LO);
+        let lv = i as f32 / 27.0;
+        c.rect(x0, y, fw, 13, t().body_dark);
+        c.sunken(x0, y + 3, fw, 7, t().body_hi, t().body_lo);
         // Green when low/centred, through amber to red when loud/off-centre.
-        let col = if t < 0.5 { mix(GREEN, AMBER, t * 2.0) } else { mix(AMBER, [230, 50, 30], (t - 0.5) * 2.0) };
+        let col = if lv < 0.5 { mix(t().green, t().amber, lv * 2.0) } else { mix(t().amber, [230, 50, 30], (lv - 0.5) * 2.0) };
         if balance {
             let half = fw / 2;
-            let n = ((half - 1) as f32 * t) as i32;
+            let n = ((half - 1) as f32 * lv) as i32;
             c.rect(x0 + half - n, y + 4, n * 2 + 1, 5, col);
         } else {
-            let n = ((fw - 2) as f32 * (0.05 + 0.95 * t)) as i32;
+            let n = ((fw - 2) as f32 * (0.05 + 0.95 * lv)) as i32;
             c.rect(x0 + 1, y + 4, n, 5, col);
         }
     }
     for (x, sel) in [(15, false), (0, true)] {
         button(&mut c, x, 422, 14, 11, sel);
-        c.vline(x + 6, 424, 7, BTN_LO);
-        c.vline(x + 7, 424, 7, BTN_HI);
+        c.vline(x + 6, 424, 7, t().btn_lo);
+        c.vline(x + 7, 424, 7, t().btn_hi);
     }
     c
 }
 
 fn shufrep_bmp() -> Canvas {
-    let mut c = Canvas::new(92, 85, BODY);
+    let mut c = Canvas::new(92, 85, t().body);
     for (row, (down, lit)) in [(false, false), (true, false), (false, true), (true, true)].iter().enumerate() {
         let y = row as i32 * 15;
         button(&mut c, 0, y, 28, 15, *down);
         button(&mut c, 28, y, 47, 15, *down);
         let o = *down as i32;
-        let led = if *lit { GREEN } else { GREEN_DIM };
+        let led = if *lit { t().green } else { t().green_dim };
         c.rect(4 + o, y + 6 + o, 3, 3, led);
-        c.text(9 + o, y + 5 + o, "REP", ICON);
+        c.text(9 + o, y + 5 + o, "REP", t().icon);
         c.rect(32 + o, y + 6 + o, 3, 3, led);
-        c.text(37 + o, y + 5 + o, "SHUFFLE", ICON);
+        c.text(37 + o, y + 5 + o, "SHUFFLE", t().icon);
     }
     for (x, label) in [(0, "EQ"), (23, "PL")] {
         for (dx, dy, down, lit) in [(0, 61, false, false), (0, 73, false, true), (46, 61, true, false), (46, 73, true, true)] {
             button(&mut c, x + dx, dy, 23, 12, down);
             let o = down as i32;
-            c.rect(x + dx + 4 + o, dy + 5 + o, 3, 3, if lit { GREEN } else { GREEN_DIM });
-            c.text(x + dx + 9 + o, dy + 4 + o, label, ICON);
+            c.rect(x + dx + 4 + o, dy + 5 + o, 3, 3, if lit { t().green } else { t().green_dim });
+            c.text(x + dx + 9 + o, dy + 4 + o, label, t().icon);
         }
     }
     c
@@ -416,17 +508,17 @@ fn shufrep_bmp() -> Canvas {
 // ---- EQMAIN.BMP / EQ_EX.BMP ------------------------------------------------
 
 fn eqmain_bmp() -> Canvas {
-    let mut c = Canvas::new(275, 315, BODY);
+    let mut c = Canvas::new(275, 315, t().body);
     body(&mut c, 0, 0, 275, 116);
     // Labels and the band names.
-    c.text(48, 39, "+12", LABEL);
-    c.text(52, 66, "0", LABEL);
-    c.text(48, 94, "-12", LABEL);
+    c.text(48, 39, "+12", t().label);
+    c.text(52, 66, "0", t().label);
+    c.text(48, 94, "-12", t().label);
     for (i, l) in ["60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K"].iter().enumerate() {
         let x = 78 + 18 * i as i32 + 7 - text_width(l) / 2;
-        c.text(x, 104, l, LABEL);
+        c.text(x, 104, l, t().label);
     }
-    c.text(14, 104, "PREAMP", LABEL);
+    c.text(14, 104, "PREAMP", t().label);
     lcd(&mut c, 86, 17, 113, 19);
     // Title bars.
     for y in [134, 149] {
@@ -444,54 +536,54 @@ fn eqmain_bmp() -> Canvas {
             let lit = i >= 2;
             button(&mut c, *x, 119, w, 12, down);
             let o = down as i32;
-            c.rect(x + 3 + o, 124 + o, 3, 3, if lit { GREEN } else { GREEN_DIM });
-            c.text(x + 8 + o, 123 + o, label, ICON);
+            c.rect(x + 3 + o, 124 + o, 3, 3, if lit { t().green } else { t().green_dim });
+            c.text(x + 8 + o, 123 + o, label, t().icon);
         }
     }
     // Slider frames: 28 of 14×63, 14 per row.
     for i in 0..28 {
         let (x, y) = (13 + (i % 14) * 15, 164 + (i / 14) * 65);
-        c.rect(x, y, 14, 63, BODY_DARK);
-        c.sunken(x + 5, y, 4, 63, BODY_HI, BODY_LO);
-        let t = i as f32 / 27.0;
-        let col = mix([230, 50, 30], GREEN, t);
-        let level = (61.0 * (1.0 - t)) as i32;
+        c.rect(x, y, 14, 63, t().body_dark);
+        c.sunken(x + 5, y, 4, 63, t().body_hi, t().body_lo);
+        let lv = i as f32 / 27.0;
+        let col = mix([230, 50, 30], t().green, lv);
+        let level = (61.0 * (1.0 - lv)) as i32;
         c.rect(x + 6, y + 1 + level, 2, 61 - level, col);
     }
     for (y, sel) in [(164, false), (176, true)] {
         button(&mut c, 0, y, 11, 11, sel);
-        c.hline(2, y + 5, 7, if sel { AMBER } else { BTN_LO });
+        c.hline(2, y + 5, 7, if sel { t().amber } else { t().btn_lo });
     }
     for (y, down) in [(164, false), (176, true)] {
         button(&mut c, 224, y, 44, 12, down);
-        c.text(228 + down as i32, y + 4 + down as i32, "PRESETS", ICON);
+        c.text(228 + down as i32, y + 4 + down as i32, "PRESETS", t().icon);
     }
     // Response graph background, its line colours (top red to bottom green)
     // and the preamp line.
-    c.rect(0, 294, 113, 19, LCD);
+    c.rect(0, 294, 113, 19, t().lcd);
     for y in [294, 303, 312] {
-        c.hline(0, y, 113, GREEN_DIM);
+        c.hline(0, y, 113, t().green_dim);
     }
     for i in 0..19 {
-        c.px(115, 294 + i, mix([255, 80, 40], GREEN, i as f32 / 18.0));
+        c.px(115, 294 + i, mix([255, 80, 40], t().green, i as f32 / 18.0));
     }
-    c.hline(0, 314, 113, AMBER_LO);
+    c.hline(0, 314, 113, t().amber_lo);
     c
 }
 
 fn eq_ex_bmp() -> Canvas {
-    let mut c = Canvas::new(275, 56, BODY);
+    let mut c = Canvas::new(275, 56, t().body);
     for y in [0, 15] {
         title_bar(&mut c, 0, y, 275, 14, "", y == 0, 6, 24);
         small_button(&mut c, 254, y + 3, SYM_UNSHADE, false);
         small_button(&mut c, 264, y + 3, SYM_CLOSE, false);
     }
     for y in [0, 15] {
-        c.rect(61, y + 4, 97, 6, LCD);
-        c.rect(164, y + 4, 43, 6, LCD);
+        c.rect(61, y + 4, 97, 6, t().lcd);
+        c.rect(164, y + 4, 43, 6, t().lcd);
     }
     for (i, x) in [1, 4, 7, 11, 14, 17].iter().enumerate() {
-        c.rect(*x, 30, 3, 7, if i % 3 == 1 { AMBER } else { AMBER_LO });
+        c.rect(*x, 30, 3, 7, if i % 3 == 1 { t().amber } else { t().amber_lo });
     }
     small_button(&mut c, 1, 38, SYM_SHADE, true);
     small_button(&mut c, 1, 47, SYM_UNSHADE, true);
@@ -503,33 +595,33 @@ fn eq_ex_bmp() -> Canvas {
 // ---- PLEDIT.BMP ------------------------------------------------------------
 
 fn pledit_bmp() -> Canvas {
-    let mut c = Canvas::new(280, 186, BODY);
+    let mut c = Canvas::new(280, 186, t().body);
     for (y, active) in [(0, true), (21, false)] {
         // Corners and tiles of the top edge, grooves running through.
         top_piece(&mut c, 0, y, 25, active, 6, 25);
         top_piece(&mut c, 127, y, 25, active, 0, 25);
         top_piece(&mut c, 153, y, 25, active, 0, 3);
         title_bar(&mut c, 26, y, 100, 14, "GAMP PLAYLIST", active, 0, 0);
-        c.rect(26, y + 14, 100, 6, BODY);
+        c.rect(26, y + 14, 100, 6, t().body);
         // The right corner holds shade and close.
         small_button(&mut c, 153 + 25 - 21, y + 3, SYM_SHADE, false);
         small_button(&mut c, 153 + 25 - 11, y + 3, SYM_CLOSE, false);
-        c.vline(0, y, 20, BODY_HI);
-        c.vline(177, y, 20, BODY_LO);
+        c.vline(0, y, 20, t().body_hi);
+        c.vline(177, y, 20, t().body_lo);
     }
     // Left and right edges (the right one holds the scrollbar track).
-    c.rect(0, 42, 12, 29, BODY);
-    c.vline(0, 42, 29, BODY_HI);
-    c.vline(10, 42, 29, BODY_LO);
-    c.vline(11, 42, 29, BODY_DARK);
-    c.rect(31, 42, 20, 29, BODY);
-    c.rect(36, 42, 10, 29, BODY_DARK);
-    c.vline(36, 42, 29, BODY_LO);
-    c.vline(50, 42, 29, BODY_LO);
+    c.rect(0, 42, 12, 29, t().body);
+    c.vline(0, 42, 29, t().body_hi);
+    c.vline(10, 42, 29, t().body_lo);
+    c.vline(11, 42, 29, t().body_dark);
+    c.rect(31, 42, 20, 29, t().body);
+    c.rect(36, 42, 10, 29, t().body_dark);
+    c.vline(36, 42, 29, t().body_lo);
+    c.vline(50, 42, 29, t().body_lo);
     // Scroll handles.
     for (x, sel) in [(52, false), (61, true)] {
         button(&mut c, x, 53, 8, 18, sel);
-        c.hline(x + 2, 61, 4, if sel { AMBER } else { BTN_LO });
+        c.hline(x + 2, 61, 4, if sel { t().amber } else { t().btn_lo });
     }
     // Close / collapse / expand (title bar buttons when selected).
     small_button(&mut c, 52, 42, SYM_CLOSE, true);
@@ -548,15 +640,15 @@ fn pledit_bmp() -> Canvas {
     for (i, label) in ["ADD", "REM", "SEL", "MISC"].iter().enumerate() {
         let x = 14 + 29 * i as i32;
         button(&mut c, x, 72 + 8, 22, 18, false);
-        c.text(x + (22 - text_width(label)) / 2, 72 + 8 + 7, label, ICON);
+        c.text(x + (22 - text_width(label)) / 2, 72 + 8 + 7, label, t().icon);
     }
     // Right corner: LIST button, running time, mini transport, mini time.
     button(&mut c, 126 + 106, 72 + 8, 22, 18, false);
-    c.text(126 + 106 + 3, 72 + 8 + 4, "LIST", ICON);
-    c.text(126 + 106 + 3, 72 + 8 + 10, "OPTS", ICON);
+    c.text(126 + 106 + 3, 72 + 8 + 4, "LIST", t().icon);
+    c.text(126 + 106 + 3, 72 + 8 + 10, "OPTS", t().icon);
     lcd(&mut c, 126 + 7, 72 + 10, 91, 7);
     for (i, sym) in [&["#....", "#.#..", "###..", "#.#..", "#...."][..], &["#....", "##...", "###..", "##...", "#...."], &["#.#..", "#.#..", "#.#..", "#.#..", "#.#.."], &["###..", "###..", "###..", ".....", "....."], &["#.#..", "#.##.", "#.###", "#.##.", "#.#.."], &["..#..", ".###.", "#####", ".....", "#####"]].iter().enumerate() {
-        c.pattern(126 + 3 + 10 * i as i32 + 2, 72 + 22 + 2, sym, ICON, ICON);
+        c.pattern(126 + 3 + 10 * i as i32 + 2, 72 + 22 + 2, sym, t().icon, t().icon);
     }
     lcd(&mut c, 126 + 66, 72 + 23, 25, 6);
     // Menu items (ADD: URL DIR FILE; REM: ALL CROP SEL MISC; SEL: INV ZERO
@@ -572,16 +664,16 @@ fn pledit_bmp() -> Canvas {
         for (i, label) in items.iter().enumerate() {
             let y = 111 + 19 * i as i32;
             for (dx, sel) in [(0, false), (23, true)] {
-                c.rect(x + dx, y, 22, 18, if sel { BTN_HI } else { BTN });
-                c.raised(x + dx, y, 22, 18, BTN_HI, BTN_LO);
-                c.text(x + dx + (22 - text_width(label)) / 2, y + 7, label, if sel { BTN_LO } else { ICON });
+                c.rect(x + dx, y, 22, 18, if sel { t().btn_hi } else { t().btn });
+                c.raised(x + dx, y, 22, 18, t().btn_hi, t().btn_lo);
+                c.text(x + dx + (22 - text_width(label)) / 2, y + 7, label, if sel { t().btn_lo } else { t().icon });
             }
         }
         // The bar beside each menu.
         let bar_x = x + 46 + if x == 0 { 2 } else { 0 };
         let bar_h = if items.len() == 4 { 72 } else { 54 };
-        c.rect(bar_x, 111, 3, bar_h, AMBER_LO);
-        c.vline(bar_x, 111, bar_h, AMBER);
+        c.rect(bar_x, 111, 3, bar_h, t().amber_lo);
+        c.vline(bar_x, 111, bar_h, t().amber);
     }
     c
 }
@@ -589,7 +681,7 @@ fn pledit_bmp() -> Canvas {
 // ---- GEN.BMP -----------------------------------------------------------------
 
 fn gen_bmp() -> Canvas {
-    let mut c = Canvas::new(210, 104, BODY);
+    let mut c = Canvas::new(210, 104, t().body);
     for (y, active) in [(0, true), (21, false)] {
         // Left corner, left end (beside the title), centre fill (behind it),
         // right end, left/right fills, right corner (with close).
@@ -600,26 +692,26 @@ fn gen_bmp() -> Canvas {
         top_piece(&mut c, 104, y, 25, active, 0, 25);
         top_piece(&mut c, 130, y, 25, active, 0, 12);
         small_button(&mut c, 130 + 14, y + 3, SYM_CLOSE, false);
-        c.vline(0, y, 20, BODY_HI);
-        c.vline(154, y, 20, BODY_LO);
+        c.vline(0, y, 20, t().body_hi);
+        c.vline(154, y, 20, t().body_lo);
     }
     edge_piece(&mut c, 0, 42, 125, 14, true, false);
     edge_piece(&mut c, 0, 57, 125, 14, false, true);
     edge_piece(&mut c, 127, 72, 25, 14, false, false);
     for (x, w, y, h) in [(127, 11, 42, 29), (158, 11, 42, 24), (139, 8, 42, 29), (170, 8, 42, 24)] {
-        c.rect(x, y, w, h, BODY);
+        c.rect(x, y, w, h, t().body);
         let left = x == 127 || x == 158;
-        c.vline(if left { x } else { x + w - 1 }, y, h, if left { BODY_HI } else { BODY_LO });
+        c.vline(if left { x } else { x + w - 1 }, y, h, if left { t().body_hi } else { t().body_lo });
     }
     small_button(&mut c, 148, 42, SYM_CLOSE, true);
     // Title letters A–Z: active row 88, inactive row 96. Each letter sits on
     // its own backing colour; columns of the sheet background separate them.
-    for (y, col) in [(88, AMBER), (96, LABEL)] {
+    for (y, col) in [(88, t().amber), (96, t().label)] {
         let mut x = 1;
         for l in 'A'..='Z' {
             let w = font::width(l) as i32;
             // One column of backing after the letter keeps titles from running together.
-            c.rect(x, y, w + 1, 7, BODY_DARK);
+            c.rect(x, y, w + 1, 7, t().body_dark);
             c.pattern(x, y + 1, font::glyph(l), col, col);
             x += w + 2;
         }
@@ -629,24 +721,29 @@ fn gen_bmp() -> Canvas {
 
 // ---- text files --------------------------------------------------------------
 
-const PLEDIT_TXT: &str = "[Text]\r\nNormal=#2CEC3C\r\nCurrent=#FFE278\r\nNormalBG=#000000\r\nSelectedBG=#2E2E6A\r\nFont=Arial\r\n";
+fn pledit_txt() -> String {
+    let hex = |c: Rgb| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+    let (text, selected) = if t().fine { ([188, 200, 214], [52, 62, 84]) } else { (t().green, [46, 46, 106]) };
+    format!("[Text]\r\nNormal={}\r\nCurrent={}\r\nNormalBG={}\r\nSelectedBG={}\r\nFont=Arial\r\n", hex(text), hex(if t().fine { t().amber } else { t().amber_hi }), hex(t().lcd), hex(selected))
+}
 
 fn viscolor_txt() -> String {
-    let mut lines = vec!["0,0,0, // background".to_owned(), "28,28,44, // dots".to_owned()];
+    let l = t().lcd;
+    let mut lines = vec![format!("{},{},{}, // background", l[0], l[1], l[2]), "28,28,44, // dots".to_owned()];
     for i in 0..16 {
-        let t = i as f32 / 15.0;
-        let c = if t < 0.5 { mix([255, 70, 40], AMBER, t * 2.0) } else { mix(AMBER, GREEN, (t - 0.5) * 2.0) };
+        let lv = i as f32 / 15.0;
+        let c = if lv < 0.5 { mix([255, 70, 40], t().amber, lv * 2.0) } else { mix(t().amber, t().green, (lv - 0.5) * 2.0) };
         lines.push(format!("{},{},{}, // analyzer {}", c[0], c[1], c[2], i + 1));
     }
     for i in 0..5 {
-        let c = mix(AMBER_HI, AMBER_LO, i as f32 / 4.0);
+        let c = mix(t().amber_hi, t().amber_lo, i as f32 / 4.0);
         lines.push(format!("{},{},{}, // oscilloscope {}", c[0], c[1], c[2], i + 1));
     }
     lines.push("255,255,255, // peak dots".into());
     lines.join("\r\n") + "\r\n"
 }
 
-const README: &str = "GAMP Classic\r\nThe default skin of Gamp (https://github.com/fillinthe/g-amp).\r\nDrawn from code by tools/skin-gen. MIT licence.\r\n";
+const README: &str = "\r\nA skin of Gamp (https://github.com/fillinthe/g-amp).\r\nDrawn from code by tools/skin-gen. MIT licence.\r\n";
 
 // ---- output ----------------------------------------------------------------
 
@@ -658,6 +755,12 @@ fn encode_bmp(c: &Canvas) -> Vec<u8> {
 }
 
 fn main() {
+    draw_skin("gamp-classic", "GAMP Classic", &CLASSIC);
+    draw_skin("gamp-modern", "GAMP Modern", &MODERN);
+}
+
+fn draw_skin(file: &str, name: &str, theme: &'static Theme) {
+    THEME.set(theme);
     let table: serde_json::Value = serde_json::from_str(include_str!("../../../crates/gamp-skin/src/sprites.json")).expect("sprites.json");
     let sheets: Vec<(&str, Canvas)> = vec![
         ("main.bmp", main_bmp()),
@@ -678,10 +781,10 @@ fn main() {
         ("gen.bmp", gen_bmp()),
     ];
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let png_dir = std::env::args().nth(1);
-    let out = root.join("assets/skins/gamp-classic.wsz");
-    let file = std::fs::File::create(&out).expect("create the skin file");
-    let mut zip = zip::ZipWriter::new(file);
+    let png_dir = std::env::args().nth(1).map(|d| format!("{d}/{file}"));
+    let out = root.join(format!("assets/skins/{file}.wsz"));
+    let to = std::fs::File::create(&out).expect("create the skin file");
+    let mut zip = zip::ZipWriter::new(to);
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for (name, canvas) in &sheets {
         zip.start_file(*name, opts).unwrap();
@@ -691,9 +794,15 @@ fn main() {
             canvas.img.save(std::path::Path::new(dir).join(name.replace(".bmp", ".png"))).unwrap();
         }
     }
-    for (name, text) in [("pledit.txt", PLEDIT_TXT.to_owned()), ("viscolor.txt", viscolor_txt()), ("readme.txt", README.to_owned())] {
+    for (name, text) in [("pledit.txt", pledit_txt()), ("viscolor.txt", viscolor_txt()), ("readme.txt", format!("{name}{README}"))] {
         zip.start_file(name, opts).unwrap();
         zip.write_all(text.as_bytes()).unwrap();
+    }
+    if theme.fine {
+        // The library's buttons and headers.
+        let hex = |c: Rgb| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+        zip.start_file("gamp.txt", opts).unwrap();
+        write!(zip, "Face={}\r\nLight={}\r\nDark={}\r\nInk={}\r\nInkOff={}\r\n", hex(theme.btn), hex(theme.btn_hi), hex(theme.btn_lo), hex(theme.icon), hex(theme.label)).unwrap();
     }
     zip.finish().unwrap();
     println!("wrote {}", out.display());

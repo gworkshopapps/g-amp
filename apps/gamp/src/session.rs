@@ -41,6 +41,8 @@ pub struct Session {
     pub current: usize,
     #[serde(with = "gamp_core::store::paths::opt")]
     pub skin: Option<PathBuf>,
+    /// GAMP Modern, not GAMP Classic. (Missing until 0.3.51: those had Classic, and keep it.)
+    pub modern: bool,
     pub playlist_size: (u32, u32),
     pub library_size: (u32, u32),
     pub vis_size: (u32, u32),
@@ -178,6 +180,7 @@ impl App {
                 .collect(),
             current: self.playlist.current,
             skin: self.skin_path.clone(),
+            modern: self.modern,
             playlist_size: (self.pl.width, self.pl.height),
             library_size: (self.lib.view.width, self.lib.view.height),
             vis_size: (self.drop.width, self.drop.height),
@@ -249,9 +252,8 @@ impl App {
         }
         self.drop.engine.select(s.vis_preset, true);
         self.drop.engine.auto = !s.vis_hold;
-        if let Some(p) = s.skin.clone().filter(|p| p.exists()) {
-            self.load_skin(Some(p));
-        }
+        self.modern = s.modern;
+        self.load_skin(s.skin.clone().filter(|p| p.exists()));
         let entries: Vec<Entry> = s
             .tracks
             .iter()

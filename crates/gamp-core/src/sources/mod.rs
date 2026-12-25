@@ -40,6 +40,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::http::{ApiError, client, err, insecure_client};
 use crate::library::AUDIO_TYPES;
 use crate::store;
+use crate::vault;
 
 const ACCOUNTS: &str = "accounts.json";
 
@@ -78,9 +79,9 @@ impl Kind {
     }
 }
 
-/// A server or service you added. Passwords and tokens stay in this file
-/// (readable by you alone) and never go back to the page.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// A server or service you added. Passwords and tokens are sealed in the
+/// file (see `vault`) and never go back to the page.
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Account {
     pub id: String,
@@ -92,9 +93,11 @@ pub struct Account {
     /// answering (Plex: at home and away).
     pub alt_urls: Vec<String>,
     pub username: String,
+    #[serde(with = "vault::secret")]
     pub password: String,
     /// What the server gave back at sign-in (Jellyfin and Plex access
     /// tokens, Dropbox's refresh token, Synology's trusted-device id).
+    #[serde(with = "vault::secret")]
     pub token: String,
     pub user_id: String,
     /// Accept a self-signed certificate (many NAS boxes have one).
@@ -352,6 +355,26 @@ pub async fn accounts() -> Vec<Account> {
     store::read_json::<Vec<Account>>(ACCOUNTS).await.unwrap_or_default()
 }
 
+/// Seals sign-ins that are still readable in the file.
+pub async fn keep_safe() {
+    let _g = accounts_lock().lock().await;
+    let raw = store::read_json::<Vec<Value>>(ACCOUNTS).await.unwrap_or_default();
+    let open = |a: &Value| ["password", "token"].iter().any(|f| a[f].as_str().is_some_and(|s| !s.is_empty() && !vault::is_sealed(s)));
+    if !raw.iter().any(open) || !vault::is_sealed(&vault::seal("x")) {
+        return;
+    }
+    let all = accounts().await;
+    // What will be written has to open again, or the file stays as it is.
+    let secrets = |v: &[Account]| v.iter().map(|a| (a.id.clone(), a.password.clone(), a.token.clone())).collect::<Vec<_>>();
+    let back = serde_json::to_vec(&all).ok().and_then(|b| serde_json::from_slice::<Vec<Account>>(&b).ok());
+    if back.is_none_or(|b| secrets(&b) != secrets(&all)) {
+        return log::warn!("the sign-ins stay as they are: what was sealed didn't open again");
+    }
+    if let Err(e) = store::write_json(ACCOUNTS, &all, true).await {
+        log::warn!("the sign-ins couldn't be sealed: {e}");
+    }
+}
+
 /// Adds or replaces (same id) an account.
 pub async fn save_account(acc: Account) -> Result<(), ApiError> {
     let _g = accounts_lock().lock().await;
@@ -381,7 +404,12 @@ pub async fn find(id: &str) -> Result<Account, ApiError> {
     if let Some(a) = dlna::find(id) {
         return Ok(a);
     }
-    accounts().await.into_iter().find(|a| a.id == id).ok_or_else(|| not_found("That source"))
+    let a = accounts().await.into_iter().find(|a| a.id == id).ok_or_else(|| not_found("That source"))?;
+    // Never sent anywhere sealed: a server counts it as a wrong password, and some lock you out.
+    if vault::is_sealed(&a.password) || vault::is_sealed(&a.token) {
+        return Err(bad_gateway(vault::LOCKED));
+    }
+    Ok(a)
 }
 
 /// What you type in Settings to add a server.
@@ -838,6 +866,55 @@ async fn icy(url: &str) -> Result<Response, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sign-ins are sealed in the file, the old readable ones too; a password
+    /// store that is locked loses none of them and sends none of them out.
+    #[tokio::test]
+    async fn sign_ins_are_sealed_and_survive_a_locked_store() {
+        let _one = vault::store::ONE.lock().await;
+        store::init(std::env::temp_dir().join(format!("gamp-core-links-{}", std::process::id())), None);
+        let file = store::data_dir().join(ACCOUNTS);
+        let on_disk = || std::fs::read_to_string(&file).unwrap();
+        let acc = |id: &str, pw: &str| Account { id: id.into(), kind: Kind::Webdav, url: "http://127.0.0.1:9".into(), username: "ann".into(), password: pw.into(), token: format!("tok-{pw}"), ..Default::default() };
+
+        // As 0.3.51 left them.
+        std::fs::write(&file, r#"[{"id":"old-1","kind":"webdav","username":"ann","password":"hunter2","token":"tok-hunter2"}]"#).unwrap();
+        vault::store::restart(false);
+        keep_safe().await;
+        assert!(on_disk().contains("hunter2"), "no store: the file stays as it was");
+        assert_eq!(find("old-1").await.ok().unwrap().password, "hunter2");
+        vault::store::restart(true);
+        keep_safe().await;
+        assert!(!on_disk().contains("hunter2"), "{}", on_disk());
+        vault::store::restart(true);
+        let a = find("old-1").await.ok().unwrap();
+        assert_eq!((a.password.as_str(), a.token.as_str()), ("hunter2", "tok-hunter2"));
+
+        // Locked: said so, not sent; saving another source keeps this one.
+        vault::store::restart(false);
+        assert!(find("old-1").await.err().unwrap().1.contains("password store"));
+        save_account(acc("new-1", "s3cret")).await.ok().unwrap();
+        remove_account("nothing").await.ok().unwrap();
+        vault::store::restart(true);
+        assert_eq!(find("old-1").await.ok().unwrap().password, "hunter2");
+        assert_eq!(find("new-1").await.ok().unwrap().password, "s3cret");
+        keep_safe().await;
+        assert!(!on_disk().contains("s3cret") && !on_disk().contains("hunter2"));
+
+        // Changed by hand, or another key: not opened, not lost, not sent.
+        *vault::store::HELD.lock().unwrap() = (true, Some([7; 32]));
+        vault::store::restart(true);
+        let before = on_disk();
+        assert!(find("old-1").await.is_err());
+        keep_safe().await;
+        assert_eq!(on_disk(), before);
+        for id in ["old-1", "new-1"] {
+            remove_account(id).await.ok().unwrap();
+        }
+        assert_eq!(find("old-1").await.err().unwrap().0, StatusCode::NOT_FOUND);
+        vault::store::delete().unwrap();
+        vault::store::restart(true);
+    }
 
     /// An old station that goes quiet is given up, not waited for all day.
     #[tokio::test]

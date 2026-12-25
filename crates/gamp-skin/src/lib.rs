@@ -21,6 +21,41 @@ use serde::Deserialize;
 
 /// Gamp's own skin, "GAMP Classic" (made by `tools/skin-gen`).
 pub static DEFAULT_SKIN: &[u8] = include_bytes!("../../../assets/skins/gamp-classic.wsz");
+/// "GAMP Modern": the same windows, freshly drawn.
+static MODERN_SKIN: &[u8] = include_bytes!("../../../assets/skins/gamp-modern.wsz");
+
+/// The library's buttons, column headers and scroll bar. (Winamp skins say
+/// nothing about them; Gamp's own can, in a `gamp.txt`.)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Widgets {
+    pub face: [u8; 3],
+    pub light: [u8; 3],
+    pub dark: [u8; 3],
+    pub ink: [u8; 3],
+    pub ink_off: [u8; 3],
+}
+
+impl Default for Widgets {
+    fn default() -> Self {
+        Widgets { face: [196, 196, 208], light: [255, 255, 255], dark: [88, 88, 104], ink: [0, 0, 0], ink_off: [120, 120, 132] }
+    }
+}
+
+fn parse_widgets(text: &str) -> Widgets {
+    let mut w = Widgets::default();
+    for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+        let Some(c) = parse_color(v) else { continue };
+        match k.trim() {
+            "Face" => w.face = c,
+            "Light" => w.light = c,
+            "Dark" => w.dark = c,
+            "Ink" => w.ink = c,
+            "InkOff" => w.ink_off = c,
+            _ => {}
+        }
+    }
+    w
+}
 
 #[derive(Deserialize, Clone, Copy, Debug)]
 pub struct Rect {
@@ -115,6 +150,7 @@ pub struct Skin {
     /// bottom), 5 oscilloscope shades, peak dots.
     pub viscolors: Vec<[u8; 3]>,
     pub regions: region::Regions,
+    pub widgets: Widgets,
 }
 
 fn parse_color(v: &str) -> Option<[u8; 3]> {
@@ -167,6 +203,11 @@ impl Skin {
     /// Gamp's own skin.
     pub fn default_skin() -> Skin {
         Skin::from_wsz_inner(DEFAULT_SKIN, None).expect("the built-in skin loads")
+    }
+
+    /// Gamp's newer look.
+    pub fn modern_skin() -> Skin {
+        Skin::from_wsz_inner(MODERN_SKIN, None).expect("the built-in skin loads")
     }
 
     /// A `.wsz` (or `.zip`) skin; what it lacks comes from `base`.
@@ -226,7 +267,8 @@ impl Skin {
             viscolors.extend_from_slice(&fallback[viscolors.len().min(fallback.len())..]);
         }
         let regions = text("region.txt").map(|t| region::parse(&t)).unwrap_or_default();
-        Ok(Skin { name: String::new(), sheets, playlist, viscolors, regions })
+        let widgets = text("gamp.txt").map(|t| parse_widgets(&t)).unwrap_or_default();
+        Ok(Skin { name: String::new(), sheets, playlist, viscolors, regions, widgets })
     }
 
     /// The generic windows' title letters (GEN.BMP rows 88 and 96): each

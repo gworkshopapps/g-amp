@@ -115,10 +115,11 @@ impl App {
             }
             "skin" => {
                 let name = a["name"].as_str().unwrap_or("").trim();
-                if name.is_empty() || name.eq_ignore_ascii_case("default") {
+                let low = name.to_lowercase();
+                if matches!(low.trim_start_matches("gamp "), "" | "default" | "modern" | "classic") {
+                    self.modern = !low.ends_with("classic");
                     self.load_skin(None);
                 } else {
-                    let low = name.to_lowercase();
                     let mine = self.skins();
                     let pick = mine.iter().find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == low)).or_else(|| mine.iter().find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase().contains(&low))));
                     let path = match pick {
@@ -136,7 +137,7 @@ impl App {
     }
 
     fn skin_name(&self) -> String {
-        self.skin_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "GAMP Classic".into())
+        self.skin_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| if self.modern { "GAMP Modern" } else { "GAMP Classic" }.into())
     }
 
     fn remote_status(&self) -> Value {
@@ -367,7 +368,9 @@ fn print_plain(cmd: &str, v: &Value) {
         }
         "skins" => {
             let cur = v["current"].as_str().unwrap_or("");
-            println!("{}GAMP Classic (default)", if cur == "GAMP Classic" { "> " } else { "  " });
+            for own in ["GAMP Modern", "GAMP Classic"] {
+                println!("{}{own}", if cur == own { "> " } else { "  " });
+            }
             for s in v["skins"].as_array().into_iter().flatten().filter_map(|s| s.as_str()) {
                 println!("{}{s}", if s == cur { "> " } else { "  " });
             }

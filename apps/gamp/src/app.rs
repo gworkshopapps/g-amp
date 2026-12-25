@@ -180,6 +180,8 @@ pub struct App {
     pub(crate) drop: crate::drop::DropState,
     /// The skin file in use (None: the built-in skin).
     pub(crate) skin_path: Option<PathBuf>,
+    /// Without one: GAMP Modern, or GAMP Classic.
+    pub(crate) modern: bool,
     /// A pasted radio address: play it when the search answers.
     pub(crate) pending_stream: bool,
     /// The song the station says it plays.
@@ -290,7 +292,7 @@ impl App {
             wins.insert(k, Win::headless());
         }
         Ok(App {
-            skin: Skin::default_skin(),
+            skin: Skin::modern_skin(),
             player,
             playlist: Playlist::default(),
             ids: HashMap::new(),
@@ -341,6 +343,7 @@ impl App {
             info: Default::default(),
             drop: Default::default(),
             skin_path: None,
+            modern: true,
             pending_stream: false,
             station: None,
             save_failed: false,
@@ -1135,7 +1138,7 @@ impl App {
 
     pub fn load_skin(&mut self, path: Option<PathBuf>) {
         let result = match &path {
-            None => Ok(Skin::default_skin()),
+            None => Ok(if self.modern { Skin::modern_skin() } else { Skin::default_skin() }),
             Some(p) => std::fs::read(p).map_err(anyhow::Error::from).and_then(|b| Skin::from_wsz(&b, &Skin::default_skin())),
         };
         match result {
@@ -1230,6 +1233,7 @@ impl App {
     /// reports server keeps nothing that says who sent what.
     fn forget_everything(&mut self) {
         crate::stats::forget_old(&self.stats_id);
+        gamp_core::vault::forget();
         if std::fs::remove_dir_all(&self.data_dir).is_err() && self.data_dir.exists() {
             // Something held a file open: show the folder so it can go by hand.
             crate::backend::open_in_browser(&format!("file://{}", self.data_dir.display()));
@@ -2592,7 +2596,8 @@ impl App {
             skins.push(Item::action("skin:keep", "Keep this skin"));
         }
         skins.push(Item::Separator);
-        skins.push(Item::action("skin:default", "Original skin (GAMP Classic)").checked(self.skin_path.is_none()));
+        skins.push(Item::action("skin:modern", "GAMP Modern").checked(self.skin_path.is_none() && self.modern));
+        skins.push(Item::action("skin:default", "Original skin (GAMP Classic)").checked(self.skin_path.is_none() && !self.modern));
         for p in self.skins() {
             let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             skins.push(Item::action(format!("skin:{}", p.display()), name).checked(self.skin_path.as_ref() == Some(&p)));
@@ -2886,7 +2891,13 @@ impl App {
             "jump" => self.jump_toggle(),
             "info" => self.info_show_selected(),
             "skin:load" => self.ask(Ask::SkinFile),
+            "skin:modern" => {
+                self.modern = true;
+                self.load_skin(None);
+                self.say("SKIN: GAMP MODERN");
+            }
             "skin:default" => {
+                self.modern = false;
                 self.load_skin(None);
                 self.say("SKIN: ORIGINAL");
             }
@@ -3449,7 +3460,7 @@ mod tests {
             assert_eq!(app.player.status().state, State::Playing);
         }
         assert!(app.remote("open", &serde_json::json!({ "items": ["/no/such/file.mp3"] }), false).is_err());
-        assert_eq!(app.remote("skin", &serde_json::json!({ "name": "default" }), false).unwrap()["skin"], "GAMP Classic");
+        assert_eq!(app.remote("skin", &serde_json::json!({ "name": "classic" }), false).unwrap()["skin"], "GAMP Classic");
         // Several files opened together come from a Gamp each, one after another.
         for (i, n) in [1, 2, 1].into_iter().enumerate() {
             if i == 2 {
@@ -3488,6 +3499,31 @@ mod tests {
         assert_eq!(app.playlist.entries.len(), 2);
         let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// GAMP Modern is for new ones: whoever had GAMP Classic keeps it.
+    #[test]
+    fn an_update_keeps_the_look() {
+        let data = std::env::temp_dir().join(format!("gamp-look-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let open = || {
+            let mut app = App::new(OutputKind::Null, None).unwrap();
+            app.data_dir = data.clone();
+            app.load_session();
+            let look = app.remote("skins", &serde_json::json!({}), false).unwrap()["current"].as_str().unwrap().to_owned();
+            assert_eq!(app.skin.widgets == gamp_skin::Widgets::default(), look == "GAMP Classic");
+            (app, look)
+        };
+        assert_eq!(open().1, "GAMP Modern");
+        std::fs::write(data.join("session.json"), r#"{"volume":0.5}"#).unwrap();
+        let (mut app, look) = open();
+        assert_eq!(look, "GAMP Classic");
+        for (pick, name) in [("skin:modern", "GAMP Modern"), ("skin:default", "GAMP Classic"), ("skin:modern", "GAMP Modern")] {
+            app.menu_action(pick, None);
+            app.save_session();
+            assert_eq!(open().1, name);
+        }
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     /// Files on a drive that takes its time (here a pipe nothing writes to yet)

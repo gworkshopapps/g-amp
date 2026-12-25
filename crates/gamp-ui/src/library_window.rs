@@ -16,11 +16,6 @@ pub(crate) const PX: f32 = 11.0;
 pub(crate) const ROW: i32 = 15;
 const TREE_W: i32 = 150;
 /// Classic grey for buttons and headers.
-const FACE: [u8; 3] = [196, 196, 208];
-const FACE_HI: [u8; 3] = [255, 255, 255];
-const FACE_LO: [u8; 3] = [88, 88, 104];
-const INK: [u8; 3] = [0, 0, 0];
-const INK_OFF: [u8; 3] = [120, 120, 132];
 
 pub type R = (i32, i32, i32, i32);
 
@@ -244,22 +239,23 @@ pub fn close_rect(w: i32) -> R {
 
 // ---- widgets ------------------------------------------------------------------
 
-fn bevel(frame: &mut Frame, r: R, down: bool) {
+fn bevel(frame: &mut Frame, skin: &Skin, r: R, down: bool) {
     let (x, y, w, h) = r;
-    frame.fill(x, y, w, h, argb(FACE));
-    let (a, b) = if down { (FACE_LO, FACE_HI) } else { (FACE_HI, FACE_LO) };
+    let c = &skin.widgets;
+    frame.fill(x, y, w, h, argb(c.face));
+    let (a, b) = if down { (c.dark, c.light) } else { (c.light, c.dark) };
     frame.fill(x, y, w, 1, argb(a));
     frame.fill(x, y, 1, h, argb(a));
     frame.fill(x, y + h - 1, w, 1, argb(b));
     frame.fill(x + w - 1, y, 1, h, argb(b));
 }
 
-pub(crate) fn button(frame: &mut Frame, r: R, label: &str, down: bool, enabled: bool) {
+pub(crate) fn button(frame: &mut Frame, skin: &Skin, r: R, label: &str, down: bool, enabled: bool) {
     let label = tr(label);
-    bevel(frame, r, down);
+    bevel(frame, skin, r, down);
     let tw = font::measure(label, PX, false);
     let o = down as i32;
-    font::draw(frame, r.0 + (r.2 - tw) / 2 + o, r.1 + r.3 - 4 + o, label, PX, if enabled { INK } else { INK_OFF }, r.2, false);
+    font::draw(frame, r.0 + (r.2 - tw) / 2 + o, r.1 + r.3 - 4 + o, label, PX, if enabled { skin.widgets.ink } else { skin.widgets.ink_off }, r.2, false);
 }
 
 /// `s` in the language in use, a part at a time ("Internet Radio › Search"),
@@ -415,7 +411,7 @@ fn row(frame: &mut Frame, skin: &Skin, at: (i32, i32, i32), items: &[W], pressed
                 let r = (x, y, button_w(label), h);
                 if visible(y, h) {
                     let down = *pressed == Some(Hot::Form(id.clone()));
-                    button(frame, r, label, down, *enabled);
+                    button(frame, skin, r, label, down, *enabled);
                     if *enabled {
                         hots.push((Hot::Form(id.clone()), r));
                     }
@@ -447,7 +443,7 @@ fn row(frame: &mut Frame, skin: &Skin, at: (i32, i32, i32), items: &[W], pressed
                     font::draw(frame, x, y + 14, &text, PX, st.normal, width - bw - 8, false);
                     let r = (x0 + width - bw, y, bw, h);
                     let down = *pressed == Some(Hot::Form(id.clone()));
-                    button(frame, r, b, down, true);
+                    button(frame, skin, r, b, down, true);
                     hots.push((Hot::Form(id.clone()), r));
                 }
                 x = x0 + width;
@@ -512,7 +508,7 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
     let mut x = tb_x;
     if v.back {
         let r = (x, iy + 2, button_w("‹ Back"), 16);
-        button(frame, r, "‹ Back", v.pressed == Some(Hot::Back), true);
+        button(frame, skin, r, "‹ Back", v.pressed == Some(Hot::Back), true);
         hots.push((Hot::Back, r));
         x += r.2 + 6;
     }
@@ -558,13 +554,13 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
     for (i, (label, share)) in v.table.columns.iter().enumerate() {
         let cw = if i + 1 == v.table.columns.len() { t.0 + usable - cx } else { (usable as f32 * share / total) as i32 };
         let r = (cx, t.1, cw, ROW);
-        bevel(frame, r, v.pressed == Some(Hot::Header(i)));
-        font::draw(frame, cx + 4, t.1 + 11, tr(label), PX, INK, cw - 6, false);
+        bevel(frame, skin, r, v.pressed == Some(Hot::Header(i)));
+        font::draw(frame, cx + 4, t.1 + 11, tr(label), PX, skin.widgets.ink, cw - 6, false);
         hots.push((Hot::Header(i), r));
         col_x.push((cx, cw));
         cx += cw;
     }
-    bevel(frame, (cx, t.1, t.0 + t.2 - cx, ROW), false);
+    bevel(frame, skin, (cx, t.1, t.0 + t.2 - cx, ROW), false);
     let rows = v.visible_rows();
     for (n, i) in (v.table.top..v.table.rows.len()).take(rows).enumerate() {
         let row = &v.table.rows[i];
@@ -591,11 +587,11 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
     }
     // Scrollbar.
     let sb = (t.0 + t.2 - 10, t.1 + ROW, 10, t.3 - ROW);
-    frame.fill(sb.0, sb.1, sb.2, sb.3, argb(mix(st.normal_bg, FACE, 0.25)));
+    frame.fill(sb.0, sb.1, sb.2, sb.3, argb(mix(st.normal_bg, skin.widgets.face, 0.25)));
     if v.max_top() > 0 {
         let th = (sb.3 * rows as i32 / v.table.rows.len() as i32).max(14);
         let ty = sb.1 + ((sb.3 - th) as f32 * v.table.top as f32 / v.max_top() as f32) as i32;
-        bevel(frame, (sb.0, ty, sb.2, th), v.pressed == Some(Hot::Scroll));
+        bevel(frame, skin, (sb.0, ty, sb.2, th), v.pressed == Some(Hot::Scroll));
     }
     hots.push((Hot::Scroll, sb));
 
@@ -604,7 +600,7 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
     let mut bx = t.0;
     for (id, label) in &v.buttons {
         let r = (bx, by, button_w(label), 17);
-        button(frame, r, label, v.pressed == Some(Hot::Button(id.clone())), true);
+        button(frame, skin, r, label, v.pressed == Some(Hot::Button(id.clone())), true);
         hots.push((Hot::Button(id.clone()), r));
         bx += r.2 + 4;
     }

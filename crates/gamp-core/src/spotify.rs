@@ -23,6 +23,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use librespot_core::authentication::Credentials;
+use librespot_protocol::authentication::AuthenticationType;
 use librespot_core::cache::Cache;
 use librespot_core::config::SessionConfig;
 use librespot_core::session::Session;
@@ -41,7 +42,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use crate::http::{ApiError, client, err, parse_range};
-use crate::store;
+use crate::{store, vault};
 
 /// librespot's own client ID and the callback Spotify registered for it.
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
@@ -55,10 +56,43 @@ const BYTES_PER_FRAME: u64 = 4; // 16-bit stereo
 const HEADER: u64 = 44;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Tokens {
+    #[serde(with = "vault::secret")]
     access_token: String,
+    #[serde(with = "vault::secret")]
     refresh_token: String,
     expires_at: u64,
+    /// What librespot signs in with again (it had a readable file of its own).
+    #[serde(with = "vault::secret")]
+    player: String,
+}
+
+fn player_file() -> std::path::PathBuf {
+    store::data_dir().join("spotify").join("credentials.json")
+}
+
+/// Seals a sign-in that is still readable in its files.
+pub async fn keep_safe() {
+    let _guard = token_lock().lock().await;
+    let raw = store::read_json::<Value>(TOKENS).await.unwrap_or_default();
+    let open = |f: &str| raw[f].as_str().is_some_and(|s| !s.is_empty() && !vault::is_sealed(s));
+    let old = std::fs::read_to_string(player_file()).ok();
+    if !(open("access_token") || open("refresh_token") || open("player") || old.is_some()) || !vault::is_sealed(&vault::seal("x")) {
+        return;
+    }
+    let mut t = store::read_json::<Tokens>(TOKENS).await.unwrap_or_default();
+    if let Some(p) = old {
+        t.player = p;
+    }
+    let player = t.player.clone();
+    if let Err(e) = store::write_json(TOKENS, &t, true).await {
+        return log::warn!("the Spotify sign-in couldn't be sealed: {e}");
+    }
+    // The readable one goes only when the sealed one can be read.
+    if store::read_json::<Tokens>(TOKENS).await.is_some_and(|t| t.player == player) {
+        let _ = std::fs::remove_file(player_file());
+    }
 }
 
 struct Pending {
@@ -101,7 +135,7 @@ fn random(n: usize) -> String {
 
 fn cache() -> anyhow::Result<Cache> {
     let dir = store::data_dir().join("spotify");
-    Ok(Cache::new(Some(dir.clone()), None, Some(dir.join("audio")), Some(512 * 1024 * 1024))?)
+    Ok(Cache::new(None, None, Some(dir.join("audio")), Some(512 * 1024 * 1024))?)
 }
 
 pub async fn connected() -> bool {
@@ -183,7 +217,7 @@ async fn finish_login(q: &std::collections::HashMap<String, String>) -> Result<(
     token_request(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT_URI), ("client_id", CLIENT_ID), ("code_verifier", &p.verifier)]).await?;
     // Sign librespot in now, so the first song starts without a wait.
     *session_cell().lock().await = None;
-    let _ = std::fs::remove_file(store::data_dir().join("spotify").join("credentials.json"));
+    remember_player(String::new()).await;
     session().await?;
     Ok(())
 }
@@ -204,6 +238,7 @@ async fn token_request(params: &[(&str, &str)]) -> Result<(), ApiError> {
         access_token: body["access_token"].as_str().unwrap_or_default().to_owned(),
         refresh_token: body["refresh_token"].as_str().map(str::to_owned).unwrap_or(old.refresh_token),
         expires_at: now_ms() + body["expires_in"].as_u64().unwrap_or(3600) * 1000,
+        player: old.player,
     };
     store::write_json(TOKENS, &tokens, true).await?;
     Ok(())
@@ -214,6 +249,9 @@ pub async fn access_token() -> Result<(String, u64), ApiError> {
     let t = store::read_json::<Tokens>(TOKENS).await.unwrap_or_default();
     if t.refresh_token.is_empty() {
         return Err(err(StatusCode::UNAUTHORIZED, "Connect Spotify in Settings."));
+    }
+    if vault::is_sealed(&t.refresh_token) {
+        return Err(err(StatusCode::BAD_GATEWAY, vault::LOCKED));
     }
     if now_ms() + 60_000 < t.expires_at {
         return Ok((t.access_token, t.expires_at));
@@ -227,7 +265,7 @@ pub async fn logout() -> anyhow::Result<()> {
     if let Some(s) = session_cell().lock().await.take() {
         s.shutdown();
     }
-    let _ = std::fs::remove_file(store::data_dir().join("spotify").join("credentials.json"));
+    let _ = std::fs::remove_file(player_file());
     store::write_json(TOKENS, &Tokens::default(), true).await
 }
 
@@ -239,7 +277,7 @@ async fn session() -> Result<Session, ApiError> {
         return Ok(s.clone());
     }
     let cache = cache()?;
-    let cached = cache.credentials();
+    let cached = player_credentials().await;
     let config = SessionConfig { client_id: CLIENT_ID.to_owned(), ..SessionConfig::default() };
     let session = Session::new(config.clone(), Some(cache));
     let attempt = match cached {
@@ -259,8 +297,30 @@ async fn session() -> Result<Session, ApiError> {
             fresh
         }
     };
+    let again = Credentials { username: Some(session.username()), auth_type: AuthenticationType::AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS, auth_data: session.auth_data() };
+    if let Some(p) = serde_json::to_string(&again).ok().filter(|_| !again.auth_data.is_empty()) {
+        remember_player(p).await;
+    }
     *cell = Some(session.clone());
     Ok(session)
+}
+
+/// What the player signed in with last time; a readable file of it is older than 0.3.52.
+async fn player_credentials() -> Option<Credentials> {
+    let kept = store::read_json::<Tokens>(TOKENS).await.unwrap_or_default().player;
+    serde_json::from_str(&kept).ok().or_else(|| serde_json::from_str(&std::fs::read_to_string(player_file()).ok()?).ok())
+}
+
+async fn remember_player(player: String) {
+    let _guard = token_lock().lock().await;
+    let mut t = store::read_json::<Tokens>(TOKENS).await.unwrap_or_default();
+    if t.player != player {
+        t.player = player;
+        if let Err(e) = store::write_json(TOKENS, &t, true).await {
+            return log::warn!("the Spotify player's sign-in wasn't kept: {e}");
+        }
+    }
+    let _ = std::fs::remove_file(player_file());
 }
 
 fn cache_or_err() -> Result<Cache, ApiError> {

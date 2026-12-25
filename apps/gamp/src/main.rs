@@ -296,6 +296,9 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     finder::listen(el.create_proxy());
     let data = app::data_dir();
+    if std::env::var_os("WINAMP_DATA").is_none() || std::env::var_os("GAMP_PASSWORD_STORE").is_some() {
+        gamp_core::vault::use_password_store();
+    }
     let crashed = crash_log(&data);
     // The sources, sign-ins and streaming; Gamp still plays files without it.
     backend::wake_through(el.create_proxy());

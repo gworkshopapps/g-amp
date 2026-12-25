@@ -136,7 +136,7 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
         let bw = button_w(label);
         x -= bw;
         let r = (x, by, bw, 16);
-        button(frame, r, label, v.pressed == Some(Hot::Button((*id).into())), true);
+        button(frame, skin, r, label, v.pressed == Some(Hot::Button((*id).into())), true);
         hots.push((Hot::Button((*id).into()), r));
         x -= 6;
     }

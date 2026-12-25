@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gamp_core::scrobble::{Scrobbler, Service, Track};
+use gamp_core::vault;
 use serde::{Deserialize, Serialize};
 
 use crate::playlist::Entry;
@@ -35,6 +36,19 @@ pub struct Social {
     pub status: String,
 }
 
+impl Accounts {
+    /// Each secret in it, through `f`.
+    fn each(mut self, f: impl Fn(&str) -> String) -> Accounts {
+        for (secret, _) in [&mut self.listenbrainz, &mut self.lastfm].into_iter().flatten() {
+            *secret = f(secret);
+        }
+        if let Some(t) = &mut self.lastfm_token {
+            *t = f(t);
+        }
+        self
+    }
+}
+
 /// How a sign-in went.
 pub enum Outcome {
     ListenBrainz(anyhow::Result<(String, String)>),
@@ -52,7 +66,10 @@ impl Social {
         let kept = gamp_core::store::read_kept::<Accounts>(&file);
         let moved = kept.is_none().then(|| read(&dir.join("accounts.json"))).flatten();
         let moving = moved.is_some();
-        let accounts = kept.or(moved).unwrap_or_default();
+        let kept = kept.or(moved).unwrap_or_default();
+        let accounts = kept.clone().each(|s| vault::open(s.to_owned()));
+        // Signed in before there was a vault: saved again, sealed.
+        let moving = moving || [&kept.listenbrainz, &kept.lastfm].into_iter().flatten().any(|(s, _)| !vault::is_sealed(s));
         let mut s = Social { accounts, file, scrobbler: Scrobbler::new(dir), presence: None, now: None, track: Track::default(), pending: None, status: String::new() };
         if moving {
             s.save();
@@ -64,10 +81,12 @@ impl Social {
 
     fn apply(&mut self) {
         let mut services = Vec::new();
-        if let Some((token, _)) = &self.accounts.listenbrainz {
+        // (One the password store won't open now stays out until the next start.)
+        let open = |a: &&(String, String)| !vault::is_sealed(&a.0);
+        if let Some((token, _)) = self.accounts.listenbrainz.as_ref().filter(open) {
             services.push(Service::ListenBrainz { token: token.clone() });
         }
-        if let Some((key, _)) = &self.accounts.lastfm {
+        if let Some((key, _)) = self.accounts.lastfm.as_ref().filter(open) {
             services.push(Service::LastFm { session_key: key.clone() });
         }
         self.scrobbler.set_services(services);
@@ -83,7 +102,7 @@ impl Social {
 
     pub fn save(&mut self) {
         self.apply();
-        if let Ok(b) = serde_json::to_vec(&self.accounts) {
+        if let Ok(b) = serde_json::to_vec(&self.accounts.clone().each(vault::seal)) {
             if let Err(e) = gamp_core::store::write_beside(&self.file, &b, true) {
                 log::warn!("sign-ins not saved: {e}");
             }

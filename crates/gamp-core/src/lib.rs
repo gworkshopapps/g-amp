@@ -21,6 +21,7 @@ pub mod soundcloud_web;
 pub mod sources;
 pub mod spotify;
 pub mod store;
+pub mod vault;
 
 use std::path::PathBuf;
 
@@ -40,6 +41,11 @@ pub async fn start_server(data: PathBuf, documents: Option<PathBuf>, page: axum:
     for old in ["spotify-library-tokens.json", "soundcloud-tokens.json"] {
         let _ = std::fs::remove_file(store::data_dir().join(old));
     }
+    // Sign-ins saved before there was a vault.
+    tokio::spawn(async {
+        sources::keep_safe().await;
+        spotify::keep_safe().await;
+    });
     let port = port();
     let listener = server::serve(port).await.map_err(|e| anyhow::anyhow!("Port {port} is already in use ({e}). Is Gamp already open?"))?;
     spotify::set_app_origin(format!("http://{}:{port}", server::HOST));

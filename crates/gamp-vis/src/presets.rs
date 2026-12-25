@@ -1,6 +1,6 @@
 //! G-Drop's presets: original, each a small function of the music.
 
-use crate::{hue, Features, Params, Point, Preset};
+use crate::{hue, Features, Params, Point, Preset, Scene};
 
 const AMBER: [f32; 3] = [1.0, 0.7, 0.12];
 const GREEN: [f32; 3] = [0.17, 0.93, 0.24];
@@ -576,7 +576,7 @@ pub static PRESETS: &[Preset] = &[
         frame: |f, p| {
             p.zoom = 1.0 + if f.beat { 0.15 } else { 0.02 * f.bass_att };
             p.warp = 0.0;
-            p.decay = 0.86;
+            p.decay = 0.9;
             p.wave_mode = 6;
             p.wave = [1.0, 0.25, 0.15];
             p.wave_y = 0.3;
@@ -837,129 +837,110 @@ pub static PRESETS: &[Preset] = &[
         point: None,
     },
     Preset {
-        name: "Rose Window",
+        name: "Acid Tunnel",
+        frame: |f, p| {
+            p.zoom = 1.03 + 0.05 * f.kick;
+            p.rot = 0.01 * (f.time * 0.3).sin();
+            p.decay = 0.94;
+            p.wave_alpha = 0.0;
+            p.scene = Scene::Tunnel;
+            p.scene_alpha = 0.55;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Third Eye",
+        frame: |f, p| {
+            p.zoom = 1.015 + 0.05 * f.kick;
+            p.rot = 0.012 * f.snap;
+            p.decay = 0.94;
+            p.wave_alpha = 0.0;
+            p.scene = Scene::ThirdEye;
+            p.scene_alpha = 0.5;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Liquid Acid",
+        frame: |f, p| {
+            p.zoom = 1.01 + 0.03 * f.kick;
+            p.warp = 2.0;
+            p.decay = 0.94;
+            p.wave_alpha = 0.0;
+            p.scene = Scene::Liquid;
+            p.scene_alpha = 0.45;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Fractal Bloom",
+        frame: |f, p| {
+            p.zoom = 1.02 + 0.05 * f.kick;
+            p.rot = 0.015 * (f.time * 0.2).sin();
+            p.decay = 0.94;
+            p.wave_alpha = 0.0;
+            p.scene = Scene::Julia;
+            p.scene_alpha = 0.5;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Cymatics",
+        frame: |f, p| {
+            p.zoom = 1.02 + 0.03 * f.kick;
+            p.decay = 0.94;
+            p.wave_alpha = 0.0;
+            p.scene = Scene::Cymatics;
+            p.scene_alpha = 0.5;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Thousand Eyes",
+        frame: |f, p| {
+            p.zoom = 1.03 + 0.04 * f.kick;
+            p.decay = 0.94;
+            p.wave_alpha = 0.0;
+            p.scene = Scene::Eyes;
+            p.scene_alpha = 0.7;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Electric Storm",
         frame: |_, p| {
-            p.zoom = 1.01;
-            p.rot = 0.008;
-            p.decay = 0.955;
-            p.wave_mode = 12;
-            p.wave_n = 5.0;
-            p.wave = [1.0, 0.2, 0.4];
-            p.wave_alpha = 0.6;
+            p.zoom = 1.006;
+            p.warp = 1.5;
+            p.decay = 0.94;
+            p.wave_alpha = 0.0;
+            p.scene = Scene::Storm;
+            p.scene_alpha = 0.5;
         },
         point: None,
     },
     Preset {
-        name: "Daisy Chain",
+        name: "Stardust Vortex",
         frame: |f, p| {
-            p.zoom = 0.98;
-            p.decay = 0.965;
-            p.wave_mode = 12;
-            p.wave_n = 8.0;
-            p.wave = hue(f.time * 0.07);
-            p.wave_scale = 1.2;
+            p.zoom = 1.008 + 0.05 * f.kick;
+            p.warp = 0.3;
+            p.rot = 0.01 + 0.01 * f.snap;
+            p.decay = 0.9;
+            p.wave_alpha = 0.0;
+            p.scene = Scene::Vortex;
+            p.scene_alpha = 0.55;
         },
         point: None,
-    },
-    Preset {
-        name: "Clover",
-        frame: |f, p| {
-            p.zoom = 1.025;
-            p.rot = 0.02 * (f.time * 0.5).sin();
-            p.decay = 0.95;
-            p.tint = [0.9, 1.0, 0.85];
-            p.wave_mode = 12;
-            p.wave_n = 2.0;
-            p.wave = GREEN;
-            p.wave_thick = true;
-        },
-        point: None,
-    },
-    Preset {
-        name: "Lotus",
-        frame: |f, p| {
-            p.zoom = 1.012;
-            p.warp = 0.4;
-            p.decay = 0.965;
-            p.tint = [1.0, 0.94, 0.99];
-            p.wave_mode = 12;
-            p.wave_n = 6.0;
-            p.wave = [1.0, 0.55, 0.85];
-            p.wave_alpha = 0.5;
-            p.shapes[0].on = true;
-            p.shapes[0].rad = 0.05 + 0.06 * f.bass_att;
-            p.shapes[0].color = AMBER;
-            p.shapes[0].alpha = 0.3;
-        },
-        point: None,
-    },
-    Preset {
-        name: "Stained Glass",
-        frame: |f, p| {
-            p.zoom = 1.03;
-            p.rot = 0.01;
-            p.decay = 0.965;
-            p.wave_mode = 13;
-            p.wave_n = 6.0;
-            p.wave_span = 1.0;
-            p.wave_hue = f.time * 0.05;
-            p.wave_thick = true;
-        },
-        point: None,
-    },
-    Preset {
-        name: "Triangle Trip",
-        frame: |f, p| {
-            p.zoom = 0.97;
-            p.rot = 0.015;
-            p.decay = 0.97;
-            p.wave_mode = 13;
-            p.wave_n = 3.0;
-            p.wave = hue(f.time * 0.09);
-            p.wave_alpha = 0.7;
-        },
-        point: None,
-    },
-    Preset {
-        name: "Square Dance",
-        frame: |f, p| {
-            p.zoom = 1.0 + 0.05 * (f.bass - 0.7).max(0.0);
-            p.rot = 0.03 * (f.time * 0.6).sin();
-            p.decay = 0.95;
-            p.wave_mode = 13;
-            p.wave_n = 4.0;
-            p.wave_span = 0.25;
-            p.wave_hue = 0.55;
-            p.wave_thick = true;
-        },
-        point: None,
-    },
-    Preset {
-        name: "Pentagram Dreams",
-        frame: |_, p| {
-            p.zoom = 1.018;
-            p.decay = 0.965;
-            p.tint = [1.0, 0.92, 0.88];
-            p.wave_mode = 13;
-            p.wave_n = 5.0;
-            p.wave = [1.0, 0.35, 0.2];
-            p.wave_scale = 1.4;
-        },
-        point: Some(|f, _p, _x, _y, rad, ang, pt| {
-            pt.zoom += 0.02 * (ang * 5.0 + f.time).cos() * rad;
-        }),
     },
     Preset {
         name: "Fireworks",
-        frame: |f, p| {
-            p.zoom = 1.004;
-            p.dy = -0.002;
-            p.decay = 0.93;
-            p.wave_mode = 14;
-            p.wave_span = 1.0;
-            p.wave_hue = f.time * 0.1;
-            p.wave_y = 0.05;
-            p.wave_alpha = 1.0;
+        frame: |_, p| {
+            p.zoom = 1.002;
+            p.dy = -0.0015;
+            p.warp = 0.0;
+            p.decay = 0.9;
+            p.wave_alpha = 0.0;
+            p.scene = Scene::Fireworks;
+            p.scene_alpha = 1.0;
         },
         point: None,
     },
@@ -1017,27 +998,25 @@ pub static PRESETS: &[Preset] = &[
     },
     Preset {
         name: "Digital Rain",
-        frame: |_, p| {
-            p.dy = -0.003;
+        frame: |f, p| {
             p.warp = 0.0;
-            p.decay = 0.93;
-            p.tint = [0.7, 1.0, 0.75];
-            p.wave_mode = 15;
-            p.wave = [0.1, 1.0, 0.3];
-            p.wave_alpha = 0.9;
+            p.zoom = 1.0 + 0.012 * f.kick;
+            p.decay = 0.6;
+            p.wave_alpha = 0.0;
+            p.scene = Scene::Rain(0.0);
+            p.scene_alpha = 1.0;
         },
         point: None,
     },
     Preset {
         name: "Neon Rain",
         frame: |f, p| {
-            p.dy = -0.004;
-            p.warp = 0.3;
-            p.decay = 0.945;
-            p.wave_mode = 15;
-            p.wave_span = 0.4;
-            p.wave_hue = 0.55 + 0.1 * (f.time * 0.1).sin();
-            p.wave_alpha = 0.9;
+            p.warp = 0.0;
+            p.zoom = 1.0 + 0.02 * f.kick;
+            p.decay = 0.66;
+            p.wave_alpha = 0.0;
+            p.scene = Scene::Rain(0.5);
+            p.scene_alpha = 1.0;
         },
         point: None,
     },

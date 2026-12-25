@@ -44,6 +44,17 @@ md-5 = "0.10"
 hex = "0.4"
 if-addrs = "0.15.0"
 socket2 = "0.5"
+# Sign-ins are encrypted; the key is in the system's password store (vault.rs).
+ring = "0.17"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "2.11"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Security"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "3.15"
 
 [dev-dependencies]
 env_logger = "0.11"
