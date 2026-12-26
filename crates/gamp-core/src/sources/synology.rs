@@ -40,6 +40,16 @@ fn sessions() -> &'static AsyncMutex<HashMap<String, Session>> {
     S.get_or_init(Default::default)
 }
 
+/// Sign-ins the NAS said no to: the password it was, what it said, and when.
+/// Not tried again for each song: DSM locks an address out after a few.
+fn refused() -> &'static std::sync::Mutex<HashMap<String, (String, String, Instant)>> {
+    static R: OnceLock<std::sync::Mutex<HashMap<String, (String, String, Instant)>>> = OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// How long a refused password isn't tried again (DSM counts within 5 minutes).
+const REST: Duration = Duration::from_secs(10 * 60);
+
 fn why(code: u64) -> &'static str {
     match code {
         400 => "wrong user name or password",
@@ -113,7 +123,11 @@ async fn login(acc: &Account, otp: &str) -> Result<(Session, String), ApiError> 
     let body: Value = res.json().await.map_err(|e| bad_gateway(format!("{}: {e}", acc.name)))?;
     if body["success"] != true {
         let code = body["error"]["code"].as_u64().unwrap_or(0);
-        return Err(bad_gateway(format!("{}: {}", if acc.name.is_empty() { "Synology" } else { &acc.name }, why(code))));
+        let said = format!("{}: {}", if acc.name.is_empty() { "Synology" } else { &acc.name }, why(code));
+        if (400..=407).contains(&code) {
+            refused().lock().unwrap().insert(acc.id.clone(), (acc.password.clone(), said.clone(), Instant::now()));
+        }
+        return Err(bad_gateway(said));
     }
     let sid = s(&body["data"]["sid"]);
     let did = s(&body["data"]["did"]);
@@ -226,6 +240,9 @@ async fn session(acc: &Account, fresh: bool) -> Result<Session, ApiError> {
         if let Some(s) = all.get(&acc.id) {
             return Ok(s.clone());
         }
+    }
+    if let Some((_, said, _)) = refused().lock().unwrap().get(&acc.id).filter(|(p, _, at)| *p == acc.password && at.elapsed() < REST) {
+        return Err(bad_gateway(said.clone()));
     }
     let (s, _) = match login(acc, "").await {
         Ok(r) => r,
@@ -410,6 +427,23 @@ mod tests {
         for (address, _) in seen.lock().unwrap().iter() {
             assert!(!["passwd", "ann", "TRUSTED", "123456"].iter().any(|x| address.contains(x)), "{address}");
         }
+    }
+
+    /// A password changed on the NAS: said for every song, tried once.
+    #[tokio::test]
+    async fn a_refused_password_is_not_tried_for_every_song() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut acc = Account { id: "synology-refused".into(), password: "old one".into(), ..account(nas(seen.clone()).await) };
+        for _ in 0..8 {
+            let said = session(&acc, true).await.err().unwrap().1;
+            assert!(said.contains("wrong user name or password"), "{said}");
+        }
+        let tries = || seen.lock().unwrap().iter().filter(|(_, body)| body.contains("passwd=")).count();
+        assert_eq!(tries(), 1);
+        // The right one is tried at once.
+        acc.password = "p&ss w\u{f6}rd".into();
+        assert_eq!(session(&acc, true).await.ok().unwrap().sid, "S1");
+        assert_eq!(tries(), 2);
     }
 
     /// DSM can send http on to https: the sign-in goes where that leads.
