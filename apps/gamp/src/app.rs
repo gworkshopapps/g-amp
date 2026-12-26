@@ -3727,7 +3727,7 @@ mod tests {
             app.data_dir = data.clone();
             app.load_session();
             let look = app.remote("skins", &serde_json::json!({}), false).unwrap()["current"].as_str().unwrap().to_owned();
-            assert_eq!(app.skin.widgets == gamp_skin::Widgets::default(), look == "GAMP Classic");
+            assert_eq!(app.skin.widgets == Skin::default_skin().widgets, look == "GAMP Classic");
             (app, look)
         };
         assert_eq!(open().1, "GAMP Modern");
