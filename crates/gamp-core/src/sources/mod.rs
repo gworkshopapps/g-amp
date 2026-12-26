@@ -791,13 +791,19 @@ pub async fn proxy(name: &str, up: Upstream, incoming: &HeaderMap) -> Result<Res
     }
     // A real station (they all say icy-something), not a file someone linked to:
     // when it drops, it's connected again (see the app's stream.rs).
-    if up.live && h.keys().any(|k| k.as_str().starts_with("icy-")) {
+    let station = up.live && h.keys().any(|k| k.as_str().starts_with("icy-"));
+    if station {
         out = out.header(STATION, "1");
     }
+    // What the app can't go on with (a song converted on the way has no length and
+    // no places) keeps the long wait: ending it early would end the song.
+    let ranges = status == StatusCode::PARTIAL_CONTENT || h.get(header::ACCEPT_RANGES).is_some_and(|v| v.as_bytes() == b"bytes");
+    let again = station || !up.live && ranges && h.contains_key(header::CONTENT_LENGTH);
+    let body = crate::http::lively(res.bytes_stream(), if again { crate::http::STALLED } else { crate::http::QUIET });
     let every = h.get("icy-metaint").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n > 0);
     match every {
-        Some(every) if up.live => Ok(out.body(Body::from_stream(icy::strip(crate::http::lively(res.bytes_stream()), every, up.url.clone())))?),
-        _ => Ok(out.body(Body::from_stream(crate::http::lively(res.bytes_stream())))?),
+        Some(every) if up.live => Ok(out.body(Body::from_stream(icy::strip(body, every, up.url.clone())))?),
+        _ => Ok(out.body(Body::from_stream(body))?),
     }
 }
 
@@ -856,7 +862,7 @@ async fn icy(url: &str) -> Result<Response, ApiError> {
             Err(_) => Some((Err(std::io::Error::other("The station went quiet")), None)),
         }
     });
-    let audio = crate::http::lively(audio);
+    let audio = crate::http::lively(audio, crate::http::STALLED);
     let body = match every {
         Some(every) => Body::from_stream(icy::strip(audio, every, url.to_owned())),
         None => Body::from_stream(audio),
@@ -919,8 +925,10 @@ mod tests {
 
     /// A connection that stands still in the middle ends in a second here (15
     /// for real), not after the long wait a sleeping NAS gets for its first byte.
+    /// A song that can't be asked for from the middle keeps the long wait.
     #[tokio::test]
     async fn a_stream_that_stands_still_is_ended() {
+        use futures_util::StreamExt;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", l.local_addr().unwrap());
@@ -928,20 +936,28 @@ mod tests {
             loop {
                 let (mut s, _) = l.accept().await.unwrap();
                 tokio::spawn(async move {
-                    let _ = s.read(&mut [0; 2048]).await;
+                    let mut asked = [0; 2048];
+                    let n = s.read(&mut asked).await.unwrap_or(0);
+                    let file = asked[..n].starts_with(b"GET /file");
                     // The first byte may take its time (longer than a stop in the middle).
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 100000\r\n\r\nabc").await;
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let more = if file { "Accept-Ranges: bytes\r\nContent-Length: 6\r\n" } else { "Connection: close\r\n" };
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\n{more}\r\nabc").as_bytes()).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    let _ = s.write_all(b"def").await;
                 });
             }
         });
-        let res = proxy("Station", Upstream::get(&url), &HeaderMap::new()).await.ok().unwrap();
-        let begun = std::time::Instant::now();
-        let mut body = res.into_body().into_data_stream();
-        use futures_util::StreamExt;
-        assert_eq!(&body.next().await.unwrap().unwrap()[..], b"abc");
-        assert!(body.next().await.unwrap().is_err() && begun.elapsed() < std::time::Duration::from_millis(1800), "{:?}", begun.elapsed());
+        let play = |what: &str| {
+            let url = format!("{url}{what}");
+            async move { proxy("Station", Upstream::get(&url), &HeaderMap::new()).await.ok().unwrap().into_body().into_data_stream() }
+        };
+        let (mut file, mut converted) = tokio::join!(play("file"), play("converted"));
+        assert_eq!(&file.next().await.unwrap().unwrap()[..], b"abc");
+        assert_eq!(&converted.next().await.unwrap().unwrap()[..], b"abc");
+        let (file, converted) = tokio::join!(file.next(), converted.next());
+        assert!(file.unwrap().is_err(), "asked for again from there");
+        assert_eq!(&converted.unwrap().unwrap()[..], b"def", "waited for");
     }
 
     /// An old station that goes quiet is given up, not waited for all day.

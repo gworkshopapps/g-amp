@@ -148,9 +148,9 @@ fn reason(error: &str) -> &'static str {
     let e = error.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
     // Windows words its errors differently: "cannot find the path specified (os error 3)", "device is not ready (os error 21)".
-    if has(&["no such file", "os error 2)", "os error 3)", "os error 21)", "cannot find", "not found", "404"]) {
+    if has(&["no such file", "os error 2)", "os error 3)", "os error 21)", "cannot find", "not found", "404", "isn't there", "is gone"]) {
         "not found"
-    } else if has(&["permission", "os error 13", "401", "403", "denied"]) {
+    } else if has(&["permission", "os error 13", "401", "403", "denied", "it refused", "sign-in"]) {
         "no access"
     } else if has(&["used by another process", "os error 32)", "os error 33)"]) {
         "file in use"
@@ -160,12 +160,15 @@ fn reason(error: &str) -> &'static str {
         "unsupported format"
     } else if has(&["malformed", "decode", "invalid", "end of stream", "unexpected eof"]) {
         "damaged file"
-    } else if has(&["timed out", "timeout", "connect", "dns", "request", "network", "reset", "http"]) {
+    } else if has(&["timed out", "timeout", "connect", "dns", "request", "network", "reset", "http", "too long to answer", "nothing answered", "can't reach", "it answered", "certificate", "the station"]) {
         "network"
     } else if has(&["output device"]) {
         "no sound output"
     } else if has(&["file is empty"]) {
         "empty file"
+    } else if has(&["couldn't be opened", "couldn't open the next"]) {
+        // (The decoder itself broke off: the crash is reported by itself.)
+        "couldn't be opened"
     } else if has(&["no audio gamp can read"]) {
         "no audio found"
     } else {
@@ -195,6 +198,14 @@ mod tests {
         assert_eq!(why("Input/output error (os error 5)", Some("mp3")), "drive can't be read: mp3");
         assert_eq!(shown("Input/output error (os error 5)".into()), "the disk or network drive can't be read");
         assert_eq!(shown("malformed stream: x".into()), "malformed stream: x");
+        // Gamp's own words for servers and stations.
+        assert_eq!(why("Can't reach Podcasts: it took too long to answer", Some("mp3")), "network: mp3");
+        assert_eq!(why("Can't reach T: nothing answered at that address", Some("mp3")), "network: mp3");
+        assert_eq!(why("Home couldn't play this: it answered 500 Internal Server Error", Some("mp3")), "network: mp3");
+        assert_eq!(why("The station said: ICY 503", None), "network");
+        assert_eq!(why("Home couldn't play this: the track is gone", Some("mp3")), "not found: mp3");
+        assert_eq!(why("Home couldn't play this: it refused (sign in again in Settings)", Some("mp3")), "no access: mp3");
+        assert_eq!(why("couldn't be opened", Some("mp3")), "couldn't be opened: mp3");
         // Still unknown: the OS error number goes, the words don't.
         assert_eq!(why("The cloud file provider is not running. (os error 362)", Some("mp3")), "other (os error 362): mp3");
         // A type that isn't a known word (a made-up extension, part of a name) isn't sent.

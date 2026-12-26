@@ -2,8 +2,10 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.54 (2026-12-26)
 
+- A song a server converts while it plays is waited for again when the server pauses for 15 seconds or more (0.3.53 ended it).
+- Problem reports say "network" or "not found" when a server or station doesn't answer, not just "other".
 - Scrobbling: a play the service refuses no longer takes the other waiting plays with it.
 
 ## 0.3.53 (2026-12-25)

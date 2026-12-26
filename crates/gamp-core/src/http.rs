@@ -12,20 +12,20 @@ use axum::response::{IntoResponse, Response};
 pub(crate) const QUIET: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
 /// The same once the first bytes have come: the disks turn, and a connection
-/// that stands still now has died on the way. It's asked for again from the
-/// same place; a radio station is silent until then.
-const STALLED: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+/// that stands still now has died on the way. Only for what can be asked for
+/// again: a radio station, or a file from the same place on.
+pub(crate) const STALLED: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 
-/// `body`, ending with an error when it stops coming in the middle.
-pub(crate) fn lively<S, E>(body: S) -> impl futures_util::Stream<Item = std::io::Result<bytes::Bytes>>
+/// `body`, ending with an error when nothing comes for `wait` in the middle.
+pub(crate) fn lively<S, E>(body: S, wait: std::time::Duration) -> impl futures_util::Stream<Item = std::io::Result<bytes::Bytes>>
 where
     S: futures_util::Stream<Item = Result<bytes::Bytes, E>>,
     E: std::error::Error + Send + Sync + 'static,
 {
     use futures_util::StreamExt;
-    futures_util::stream::unfold(Some((Box::pin(body), false)), |state| async move {
+    futures_util::stream::unfold(Some((Box::pin(body), false)), move |state| async move {
         let (mut body, begun) = state?;
-        let next = if begun { tokio::time::timeout(STALLED, body.next()).await } else { Ok(body.next().await) };
+        let next = if begun { tokio::time::timeout(wait, body.next()).await } else { Ok(body.next().await) };
         match next {
             Ok(Some(Ok(b))) => Some((Ok(b), Some((body, true)))),
             Ok(Some(Err(e))) => Some((Err(std::io::Error::other(e)), None)),
