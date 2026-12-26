@@ -204,25 +204,36 @@ impl Worker {
 
     /// Sends what's queued for each signed-in service, a batch at a time.
     fn flush(&mut self) {
+        self.flush_with(|s, batch| block(submit(s.clone(), batch)));
+    }
+
+    fn flush_with(&mut self, mut send: impl FnMut(&Service, Vec<Queued>) -> anyhow::Result<()>) {
         self.retry_at = None;
         for s in self.services.clone() {
             let kind = s.kind();
-            let size = if kind == Kind::ListenBrainz { LB_BATCH } else { LASTFM_BATCH };
+            let most = if kind == Kind::ListenBrainz { LB_BATCH } else { LASTFM_BATCH };
+            let mut size = most;
             loop {
                 let batch: Vec<Queued> = self.queue.iter().filter(|q| q.service == kind).take(size).cloned().collect();
                 if batch.is_empty() {
                     break;
                 }
                 let n = batch.len();
-                match block(submit(s.clone(), batch)) {
+                match send(&s, batch) {
                     Ok(()) => {}
-                    Err(e) if e.is::<Refused>() => log::warn!("dropped {n} scrobbles: {e}"),
+                    // One bad play turns the whole batch down: halve it until only that one is left.
+                    Err(e) if e.is::<Refused>() && n > 1 => {
+                        size = n / 2;
+                        continue;
+                    }
+                    Err(e) if e.is::<Refused>() => log::warn!("dropped a scrobble: {e}"),
                     Err(e) => {
                         log::info!("{n} scrobbles wait for a retry: {e}");
                         self.retry_at = Some(Instant::now() + RETRY);
                         break;
                     }
                 }
+                size = most;
                 remove_first(&mut self.queue, kind, n);
                 self.save();
             }
@@ -527,6 +538,29 @@ mod tests {
         save_queue(&path, &[]).unwrap();
         assert!(!path.exists());
         assert!(load_queue(&path).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A play the service refuses is dropped alone, not with the whole batch.
+    #[test]
+    fn one_bad_play_does_not_take_the_others() {
+        let dir = std::env::temp_dir().join(format!("gamp-scrobble-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut w = Worker::new(dir.join(QUEUE_FILE));
+        w.services = vec![Service::ListenBrainz { token: "t".into() }];
+        w.queue = (0..150).map(|at| Queued { service: Kind::ListenBrainz, track: track("A", "T", "", None), at }).collect();
+        let (mut sent, mut calls) = (Vec::new(), 0);
+        w.flush_with(|_, batch| {
+            calls += 1;
+            if batch.iter().any(|q| q.at == 37 || q.at == 120) {
+                return Err(Refused("bad".into()).into());
+            }
+            sent.extend(batch.iter().map(|q| q.at));
+            Ok(())
+        });
+        assert_eq!(sent, (0..150).filter(|a| *a != 37 && *a != 120).collect::<Vec<_>>());
+        assert!(w.queue.is_empty() && w.retry_at.is_none());
+        assert!(calls < 60, "{calls} calls");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

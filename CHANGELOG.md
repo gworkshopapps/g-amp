@@ -2,6 +2,10 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- Scrobbling: a play the service refuses no longer takes the other waiting plays with it.
+
 ## 0.3.53 (2026-12-25)
 
 - Undo: many single songs played one after the other no longer push your own playlist out of reach.
