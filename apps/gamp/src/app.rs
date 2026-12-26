@@ -3215,8 +3215,19 @@ impl App {
     pub(crate) fn ime_tick(&mut self) {
         for k in [Kind::Library, Kind::Jump, Kind::Info, Kind::Vis] {
             let on = self.typing_in(k).is_some_and(|f| !f.password);
-            let Some(w) = self.wins.get_mut(&k).filter(|w| w.ime != on) else { continue };
+            let Some(w) = self.wins.get_mut(&k) else { continue };
+            // (A pass later: winit has made the new input context by then.)
+            if std::mem::take(&mut w.ime_new) {
+                #[cfg(target_os = "linux")]
+                if let Some(win) = &w.window {
+                    crate::win::x11_refocus(win);
+                }
+            }
+            if w.ime == on {
+                continue;
+            }
             w.ime = on;
+            w.ime_new = on;
             if let Some(win) = &w.window {
                 win.set_ime_allowed(on);
             }

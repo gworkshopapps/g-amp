@@ -116,6 +116,8 @@ pub struct Win {
     shrink: Option<gamp_ui::frame::Resampler>,
     /// The system's input method may compose text here.
     pub ime: bool,
+    /// It was just switched on, with the focus already here (X11: see `x11_refocus`).
+    pub ime_new: bool,
 }
 
 // Closed windows wait here until the event loop's pass ends (Linux).
@@ -145,7 +147,7 @@ pub fn release_closed() {
 
 impl Win {
     pub fn headless() -> Win {
-        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, ime: false, shrink: None }
+        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, ime: false, ime_new: false, shrink: None }
     }
 
     /// A borderless window `size` logical pixels big at `pos` (desktop units).
@@ -591,6 +593,23 @@ fn x11_pointer(window: &Window) -> Option<(f64, f64)> {
         let r = conn.query_pointer(root).ok()?.reply().ok()?;
         Some((r.root_x as f64, r.root_y as f64))
     })
+}
+
+/// Lets go of the keyboard focus and takes it back, if the window has it. winit
+/// 0.30 makes a new input context when the input method is switched on, and
+/// tells the input method about it only when the focus next comes in.
+#[cfg(target_os = "linux")]
+pub fn x11_refocus(window: &Window) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
+    with_x11(window, |conn, _, id| {
+        if conn.get_input_focus().ok()?.reply().ok()?.focus != id {
+            return None;
+        }
+        conn.set_input_focus(InputFocus::PARENT, x11rb::NONE, x11rb::CURRENT_TIME).ok()?;
+        conn.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME).ok()?;
+        conn.flush().ok()
+    });
 }
 
 /// Moves and resizes the window in one request, so the two can't land
