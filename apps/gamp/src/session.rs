@@ -61,6 +61,7 @@ pub struct Session {
     /// Spoken word's speed (0: never set, 1).
     pub speed: f32,
     pub crossfade: f32,
+    pub crossfade_skips: bool,
     /// ReplayGain: 0 off, 1 track, 2 album; set once (older sessions: track).
     pub rg_mode: Option<u8>,
     pub rg_level: f32,
@@ -148,6 +149,7 @@ impl App {
             on_top: self.on_top,
             speed: self.speed,
             crossfade: self.crossfade,
+            crossfade_skips: self.crossfade_skips,
             rg_mode: Some(self.rg.0),
             rg_level: self.rg.1,
             donate_hidden: self.donate_hidden,
@@ -228,6 +230,7 @@ impl App {
         self.main.show_remaining = s.time_remaining;
         self.speed = if s.speed > 0.0 { s.speed.clamp(0.5, 3.0) } else { 1.0 };
         self.crossfade = s.crossfade.clamp(0.0, 12.0);
+        self.crossfade_skips = s.crossfade_skips;
         self.player.set_crossfade(self.crossfade);
         self.rg = (s.rg_mode.unwrap_or(1).min(2), s.rg_level.clamp(-15.0, 15.0));
         gamp_audio::set_replay_gain(self.rg.0, self.rg.1);

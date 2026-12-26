@@ -16,7 +16,8 @@ equalizer, skins and the G-Drop visualizer work on every source.
 Audiobooks open in chapters and keep your place, podcasts play faster
 with voices at their normal pitch, albums in one file play from their
 CUE sheet, and what you listen to can be scrobbled to ListenBrainz.
-Crossfade and ReplayGain are under Options.
+Crossfade (at the end of a song, and on Next and Previous if you like) and
+ReplayGain are under Options.
 
 Every window is its own small borderless window drawn pixel for pixel from
 the skin, like the original: player, equalizer, playlist, Media Library and

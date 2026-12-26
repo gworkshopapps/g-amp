@@ -391,6 +391,7 @@ REPLAYGAIN: OFF	REPLAYGAIN: OFF
 REPLAYGAIN: TRACK	REPLAYGAIN: TRACK
 REPLAYGAIN: ALBUM	REPLAYGAIN: ALBUM
 Crossfade	크로스페이드
+Also on Next and Previous	다음/이전으로 넘길 때도
 ReplayGain	리플레이게인
 Back 30 seconds	30초 뒤로
 Forward 30 seconds	30초 앞으로

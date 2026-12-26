@@ -216,6 +216,10 @@ pub struct App {
     /// ReplayGain (0 off, 1 track, 2 album) and its level (dB).
     pub(crate) speed: f32,
     pub(crate) crossfade: f32,
+    /// Next and Previous fade over too (Options › Crossfade).
+    pub(crate) crossfade_skips: bool,
+    /// What plays is music that may fade: no station, nothing spoken.
+    fades: bool,
     pub(crate) rg: (u8, f32),
     /// Scrobbling and Discord.
     pub(crate) social: crate::social::Social,
@@ -359,6 +363,8 @@ impl App {
             place_saved: Instant::now(),
             speed: 1.0,
             crossfade: 0.0,
+            crossfade_skips: false,
+            fades: false,
             rg: (1, 0.0),
             social: crate::social::Social::new(&data_dir()),
             lib_open_at_start: false,
@@ -895,6 +901,16 @@ impl App {
     }
 
     pub(crate) fn load_current(&mut self, play: bool) {
+        self.load_row(play, false);
+    }
+
+    /// Whether going on to `e` by hand fades over from what plays.
+    fn fades_to(&self, e: &Entry) -> bool {
+        self.crossfade_skips && self.crossfade > 0.0 && self.fades && !e.live && !e.spoken && self.main.state == PlayState::Playing && self.resume.is_none()
+    }
+
+    /// Loads the current row; `skip`: by Next or Previous, which can fade.
+    fn load_row(&mut self, play: bool, skip: bool) {
         let Some(entry) = self.playlist.current().cloned() else { return };
         gamp_core::sources::icy::forget();
         self.station = None;
@@ -916,7 +932,7 @@ impl App {
                     Some(at) if self.resume.is_none() && entry.start == 0.0 && crate::longform::keeps_place(&entry, None) => at,
                     _ => entry.start,
                 };
-                let id = self.player.load_at(input, play, start);
+                let id = if play && skip && self.fades_to(&entry) { self.player.fade_to(input, start, self.crossfade) } else { self.player.load_at(input, play, start) };
                 self.ids.insert(id, self.playlist.current);
                 self.loaded = Some(id);
                 match self.resume.clone() {
@@ -1341,12 +1357,12 @@ impl App {
 
     pub(crate) fn step(&mut self, forward: bool) {
         self.failed = 0;
-        self.go(forward, self.main.state != PlayState::Stopped);
+        self.go(forward, self.main.state != PlayState::Stopped, true);
     }
 
     /// To the next (or previous) row; playing, past the ones that are missing. False,
     /// and what plays goes on, when there is none.
-    fn go(&mut self, forward: bool, play: bool) -> bool {
+    fn go(&mut self, forward: bool, play: bool, skip: bool) -> bool {
         let was = self.playlist.current;
         let mut why = None;
         for _ in 0..self.playlist.entries.len() {
@@ -1356,7 +1372,7 @@ impl App {
             match self.playlist.current().map(|e| self.input_for(e)) {
                 Some(Err(e)) if play => why = Some(e),
                 _ => {
-                    self.load_current(play);
+                    self.load_row(play, skip);
                     return true;
                 }
             }
@@ -1489,6 +1505,7 @@ impl App {
                 AudioEvent::Started { id, .. } if self.old_news(id) => {}
                 AudioEvent::Started { id, format } => {
                     self.failed = 0;
+                    self.fades = self.ids.get(&id).and_then(|i| self.playlist.entries.get(*i)).is_some_and(|e| !e.live && !e.spoken);
                     if !format.seekable {
                         // It can't be taken to a place: it plays from where it is.
                         self.seek_wait = None;
@@ -1541,7 +1558,7 @@ impl App {
                         // Said even when the next track takes over, so a skip isn't a mystery.
                         // The track Gamp reopened on stays (Play tries it again, at its place).
                         if self.resume.is_none() && !give_up {
-                            self.go(true, true);
+                            self.go(true, true, true);
                         }
                         self.say_f("CAN'T PLAY: {}", &[&message]);
                     }
@@ -1636,7 +1653,7 @@ impl App {
         if playing && e.end.is_some_and(|end| s.position >= end) {
             let runs_on = self.playlist.after(self.playlist.current).and_then(|n| self.playlist.entries.get(n)).is_some_and(|n| e.runs_into(n));
             if !runs_on {
-                if std::mem::take(&mut self.stop_after) || !self.go(true, true) {
+                if std::mem::take(&mut self.stop_after) || !self.go(true, true, false) {
                     self.stop();
                 }
                 return;
@@ -2696,7 +2713,7 @@ impl App {
                     Item::Separator,
                     Item::action("opt:stopafter", "Stop after current track").checked(self.stop_after),
                     Item::submenu(self.sleep_label(), [0, 15, 30, 45, 60, 90].iter().map(|&m| Item::action(format!("sleep:{m}"), if m == 0 { "Off".to_owned() } else { tf("{} minutes", &[&m]) }).checked(m == 0 && self.sleep_at.is_none())).collect()),
-                    Item::submenu("Crossfade", [0.0f32, 2.0, 4.0, 6.0, 8.0, 10.0].iter().map(|&x| Item::action(format!("xfade:{x}"), if x == 0.0 { "Off".to_owned() } else { tf("{} seconds", &[&x]) }).checked(self.crossfade == x)).collect()),
+                    Item::submenu("Crossfade", [0.0f32, 2.0, 4.0, 6.0, 8.0, 10.0].iter().map(|&x| Item::action(format!("xfade:{x}"), if x == 0.0 { "Off".to_owned() } else { tf("{} seconds", &[&x]) }).checked(self.crossfade == x)).chain([Item::Separator, Item::action("xfade:skips", "Also on Next and Previous").checked(self.crossfade_skips)]).collect()),
                     Item::submenu("ReplayGain", {
                         let mut rg = vec![
                             Item::action("rg:0", "Off").checked(self.rg.0 == 0),
@@ -3003,6 +3020,12 @@ impl App {
             id if id.starts_with("speed:") => {
                 if let Ok(x) = id[6..].parse::<f32>() {
                     self.set_speed(x);
+                }
+            }
+            "xfade:skips" => {
+                self.crossfade_skips = !self.crossfade_skips;
+                if self.crossfade_skips && self.crossfade == 0.0 {
+                    self.menu_action("xfade:4", None);
                 }
             }
             id if id.starts_with("xfade:") => {
@@ -3488,6 +3511,41 @@ mod tests {
         assert!(!app.dirty_kinds().contains(&Kind::Eq), "covered: not drawn");
         app.set_focus(Kind::Eq, false);
         assert!(!app.eq.focused && app.dirty_kinds().contains(&Kind::Eq));
+    }
+
+    /// Next fades over when asked to: between songs, not from or to a station
+    /// or something spoken.
+    #[test]
+    fn next_fades_when_asked_to() {
+        let dir = songs("fades", 3, 8);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], true);
+        settle(&mut app);
+        assert!(app.fades && !app.fades_to(&app.playlist.entries[1].clone()), "off at first");
+        app.menu_action("xfade:skips", None);
+        assert_eq!((app.crossfade, app.crossfade_skips), (4.0, true), "with a length, if there was none");
+        let song = app.playlist.entries[1].clone();
+        assert!(app.fades_to(&song));
+        assert!(!app.fades_to(&Entry { live: true, ..song.clone() }) && !app.fades_to(&Entry { spoken: true, ..song.clone() }));
+        let before = app.player.dropouts();
+        app.step(true);
+        settle(&mut app);
+        app.step(true);
+        app.step(false);
+        settle(&mut app);
+        assert_eq!((app.playlist.current, app.main.state), (1, PlayState::Playing));
+        assert!(app.main.elapsed > 0.0 && app.player.dropouts() == before);
+        // The last song of the list: Next leaves it playing.
+        app.step(true);
+        settle(&mut app);
+        let at = app.main.elapsed;
+        app.step(true);
+        settle(&mut app);
+        assert_eq!((app.playlist.current, app.main.state), (2, PlayState::Playing));
+        assert!(app.main.elapsed > at);
+        app.fades = false;
+        assert!(!app.fades_to(&song), "a station is playing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn settle(app: &mut App) {

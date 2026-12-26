@@ -2,6 +2,10 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- Crossfade on Next and Previous too, if you like (Options › Crossfade › Also on Next and Previous): the song you hear plays on until the next one is ready, then one fades into the other. Not for radio, podcasts and audiobooks.
+
 ## 0.3.55 (2026-12-26)
 
 - Only the window you're in has a lit title bar: one could stay lit after you clicked somewhere else.

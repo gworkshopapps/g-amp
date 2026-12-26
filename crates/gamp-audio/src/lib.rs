@@ -13,6 +13,8 @@ pub mod eq;
 pub mod output;
 pub mod resample;
 mod stretch; pub use stretch::Stretch;
+#[cfg(test)]
+mod fade_tests;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -62,6 +64,8 @@ pub struct Status {
 
 enum Cmd {
     Load { id: u64, input: Input, play: bool, speed: f32, start: f64 },
+    /// Load and play, fading over from what is heard in `secs` seconds.
+    Fade { id: u64, input: Input, speed: f32, start: f64, secs: f32 },
     Queue { id: u64, input: Input, speed: f32, start: f64 },
     /// The heard track's speed, now.
     Speed(f32),
@@ -96,6 +100,9 @@ struct Timeline {
     /// Frames written once the last track ended (nothing queued).
     end: Option<u64>,
     state: Option<State>,
+    /// A track asked for with a fade is still opening: what is heard until
+    /// then is the one before, and no longer the one to tell about.
+    opening: bool,
 }
 
 pub struct Player {
@@ -145,6 +152,10 @@ impl Player {
             mixed: 0,
             mixing: false,
             backlog: Vec::new(),
+            recent: VecDeque::new(),
+            fade: None,
+            reading: false,
+            until: None,
             written: 0,
             state: State::Stopped,
             announced: None,
@@ -177,6 +188,16 @@ impl Player {
         *self.queued.lock().unwrap() = None;
         let id = self.id();
         let _ = self.cmd.send(Cmd::Load { id, input, play, speed: self.next_speed(), start });
+        id
+    }
+
+    /// `load_at` and play, but the track heard now goes on until this one is
+    /// ready, and fades into it in `secs` seconds (as long as there's something
+    /// to be heard: else it's just loaded).
+    pub fn fade_to(&self, input: Input, start: f64, secs: f32) -> u64 {
+        *self.queued.lock().unwrap() = None;
+        let id = self.id();
+        let _ = self.cmd.send(Cmd::Fade { id, input, speed: self.next_speed(), start, secs: secs.clamp(0.0, 12.0) });
         id
     }
 
@@ -309,6 +330,9 @@ impl Player {
         let rate = self.output_rate() as f64;
         let t = self.timeline.lock().unwrap();
         let state = t.state.unwrap_or(State::Stopped);
+        if t.opening {
+            return Status { state, track: None, position: 0.0, format: None };
+        }
         let seg = t.segments.iter().rev().find(|s| s.start <= read).or(t.segments.front());
         match seg {
             Some(s) => {
@@ -329,6 +353,43 @@ impl Player {
 }
 
 type Job = Box<dyn FnOnce() + Send>;
+
+/// A track to fade over to, being opened while the one before plays on.
+struct Fade {
+    id: u64,
+    speed: f32,
+    secs: f32,
+    ready: Receiver<anyhow::Result<Ready>>,
+    /// What came for this track meanwhile (the next one to queue, a seek).
+    after: Vec<Cmd>,
+    /// It can't be opened, since then.
+    failed: Option<Instant>,
+}
+
+/// An opened track with its first second, from `base` seconds in.
+struct Ready {
+    source: Source,
+    base: f64,
+    first: Vec<f32>,
+}
+
+/// Opens `input` at `start` seconds and decodes its first second, so that it
+/// can take over at once (runs on a thread of its own).
+fn make_ready(input: Input, start: f64) -> anyhow::Result<Ready> {
+    let mut source = Source::open(input)?;
+    let base = if start > 0.0 && source.info().seekable && source.seek(start).is_ok() { start } else { 0.0 };
+    let (mut first, mut chunk) = (Vec::new(), Vec::new());
+    while first.len() < source.info().rate as usize * 2 {
+        match source.next(&mut chunk) {
+            Ok(Some(())) => first.extend_from_slice(&chunk),
+            Ok(None) => break,
+            // Damaged from the start; further in, the decoder meets it again.
+            Err(e) if first.is_empty() => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(Ready { source, base, first })
+}
 
 struct Worker {
     /// Does the reading that may wait for the network (see `away`).
@@ -365,6 +426,14 @@ struct Worker {
     mixing: bool,
     /// Converted samples that didn't fit in the ring yet.
     backlog: Vec<f32>,
+    /// The last samples written, as many as the ring holds: what is still to
+    /// be heard, to be mixed under a track that takes over now.
+    recent: VecDeque<f32>,
+    fade: Option<Fade>,
+    /// The current track is being read (it may go on while another opens).
+    reading: bool,
+    /// Reading is given up then.
+    until: Option<Instant>,
     written: u64,
     state: State,
     /// The track whose Started event was sent.
@@ -387,6 +456,10 @@ impl Worker {
                     Err(crossbeam_channel::TryRecvError::Disconnected) => return,
                 }
             }
+            if self.fade_ready() {
+                self.take_over();
+                continue;
+            }
             self.announce();
             if self.current.is_none() {
                 self.shared.refilling.store(false, Ordering::Release);
@@ -403,19 +476,8 @@ impl Worker {
                 }
                 continue;
             }
-            let Some((id, mut source)) = self.current.take() else { continue };
-            let mut into = std::mem::take(&mut decoded);
-            let read = self.away(move || {
-                let r = source.next(&mut into);
-                (r, source, into)
-            });
-            let Some((read, source, into)) = read else {
-                self.fell_over(id);
-                continue;
-            };
-            decoded = into;
-            let rate = source.info().rate;
-            self.current = Some((id, source));
+            let Some((id, read)) = self.read(&mut decoded) else { continue };
+            let rate = self.current.as_ref().map_or(self.rate, |(_, s)| s.info().rate);
             match read {
                 Ok(Some(())) => {
                     self.convert(rate, &decoded);
@@ -430,6 +492,27 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// The current track's next piece. None: it was given up (Stop, another track).
+    fn read(&mut self, decoded: &mut Vec<f32>) -> Option<(u64, anyhow::Result<Option<()>>)> {
+        let (id, mut source) = self.current.take()?;
+        let mut into = std::mem::take(decoded);
+        self.reading = true;
+        let read = self.away(move || {
+            let r = source.next(&mut into);
+            (r, source, into)
+        });
+        self.reading = false;
+        let Some((read, source, into)) = read else {
+            if self.fade.is_none() && self.until.is_none() {
+                self.fell_over(id);
+            }
+            return None;
+        };
+        *decoded = into;
+        self.current = Some((id, source));
+        Some((id, read))
     }
 
     /// Runs `f`, which may wait for the network for as long as that takes, on
@@ -460,7 +543,12 @@ impl Worker {
 
     /// What `rx` brings, with the controls answering meanwhile: see `away`.
     fn wait<T>(&mut self, rx: &Receiver<T>) -> Option<T> {
+        let since = Instant::now();
         while !self.replaced() {
+            // Held up reading the track before, with the next one ready.
+            if self.until.is_some_and(|t| Instant::now() >= t) || self.reading && since.elapsed() > Duration::from_millis(200) && self.fade_ready() {
+                return None;
+            }
             select! {
                 recv(rx) -> done => return done.ok(),
                 recv(self.cmds) -> cmd => match cmd {
@@ -474,7 +562,12 @@ impl Worker {
                             self.set_state(State::Playing);
                         }
                     }
-                    Ok(cmd @ (Cmd::Stop | Cmd::Load { .. })) => {
+                    // The track being read goes on until that one is ready.
+                    Ok(cmd @ Cmd::Fade { .. }) if self.reading => {
+                        self.pending.clear();
+                        self.command(cmd);
+                    }
+                    Ok(cmd @ (Cmd::Stop | Cmd::Load { .. } | Cmd::Fade { .. })) => {
                         // What was still to be done was for the track before.
                         self.pending.clear();
                         self.pending.push_back(cmd);
@@ -491,7 +584,7 @@ impl Worker {
 
     /// Whether Stop or another track is waiting.
     fn replaced(&self) -> bool {
-        self.pending.iter().any(|c| matches!(c, Cmd::Stop | Cmd::Load { .. }))
+        self.pending.iter().any(|c| matches!(c, Cmd::Stop | Cmd::Load { .. } | Cmd::Fade { .. }))
     }
 
     /// `away` gave nothing for track `id`: that's an error only when nobody asked for it.
@@ -596,6 +689,9 @@ impl Worker {
                     dst.write(*src);
                 }
                 unsafe { chunk.commit_all() };
+                self.recent.extend(&self.backlog[..n]);
+                let over = self.recent.len().saturating_sub(self.ring_limit);
+                self.recent.drain(..over);
                 self.written += (n / 2) as u64;
                 self.backlog.drain(..n);
             }
@@ -624,6 +720,7 @@ impl Worker {
     /// Drops everything buffered, waiting for the output to let go of it.
     fn flush(&mut self) {
         self.backlog.clear();
+        self.recent.clear();
         (self.tail, self.mixed, self.mixing) = (Vec::new(), 0, false);
         self.stretch.reset();
         if let Some((_, r)) = &mut self.resampler {
@@ -697,9 +794,163 @@ impl Worker {
         }
     }
 
+    /// What is still to be heard from frame `read` on (empty when it isn't known).
+    fn unheard(&self, read: u64) -> Vec<f32> {
+        let n = self.written.saturating_sub(read) as usize * 2;
+        if n > self.recent.len() {
+            return Vec::new();
+        }
+        self.recent.range(self.recent.len() - n..).chain(&self.backlog).copied().collect()
+    }
+
+    /// A fresh ring, holding what is heard from frame `from` on. The output
+    /// goes on playing the one before until `hand_over`.
+    fn new_ring(&mut self, from: u64) -> rtrb::Consumer<f32> {
+        let (ring, new) = rtrb::RingBuffer::new(self.ring_limit + 2);
+        self.ring = ring;
+        self.written = from;
+        self.backlog.clear();
+        self.recent.clear();
+        new
+    }
+
+    fn hand_over(&mut self, ring: rtrb::Consumer<f32>, from: u64) {
+        *self.shared.ring.lock().unwrap() = Some((ring, from));
+        *self.shared.old_ring.lock().unwrap() = None;
+    }
+
+    /// The track asked for with a fade is there, or was waited for in vain.
+    fn fade_ready(&self) -> bool {
+        self.fade.as_ref().is_some_and(|f| !f.ready.is_empty() || f.failed.is_some_and(|t| t.elapsed() > Duration::from_secs(1)))
+    }
+
+    /// Opens `input` while what is heard now plays on.
+    fn begin_fade(&mut self, id: u64, input: Input, speed: f32, start: f64, secs: f32) {
+        // What was to follow is off. (An end held back for it plays as it is.)
+        (self.queued, self.opening) = (None, None);
+        if !self.mixing {
+            self.backlog.append(&mut self.tail);
+        }
+        // Already decoding what follows the heard track: that beginning isn't to be heard.
+        let read = self.shared.frames_read.load(Ordering::Acquire);
+        let next = self.timeline.lock().unwrap().segments.iter().map(|s| s.start).find(|s| *s > read);
+        if let Some(end) = next {
+            let mut rest = self.unheard(read);
+            rest.truncate((end - read) as usize * 2);
+            let soft = (self.rate as usize / 30).min(rest.len() / 2);
+            let from = rest.len() - soft * 2;
+            for (i, s) in rest[from..].iter_mut().enumerate() {
+                *s *= 1.0 - (i / 2) as f32 / soft as f32;
+            }
+            self.current = None;
+            (self.tail, self.mixed, self.mixing) = (Vec::new(), 0, false);
+            let ring = self.new_ring(read);
+            self.backlog = rest;
+            self.drain_backlog();
+            self.hand_over(ring, read);
+            self.timeline.lock().unwrap().segments.retain(|s| s.start < end);
+        }
+        let (tx, ready) = crossbeam_channel::bounded(1);
+        let _ = std::thread::Builder::new().name("gamp-open-fade".into()).spawn(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_ready(input, start)));
+            let _ = tx.send(r.unwrap_or_else(|_| Err(anyhow::anyhow!("couldn't be opened"))));
+        });
+        self.fade = Some(Fade { id, speed, secs, ready, after: Vec::new(), failed: None });
+        self.timeline.lock().unwrap().opening = true;
+    }
+
+    /// The new track takes over: its start mixed over what is still to be
+    /// heard of the one before, from the very sample the output is at.
+    fn take_over(&mut self) {
+        let Some(mut fade) = self.fade.take() else { return };
+        let Ready { source, base, first } = match fade.ready.try_recv() {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                // Gamp mostly tries another one now: the music goes on meanwhile.
+                let _ = self.events.send(Event::Error { id: fade.id, message: e.to_string() });
+                fade.failed = Some(Instant::now());
+                self.fade = Some(fade);
+                return;
+            }
+            Err(_) => {
+                self.flush();
+                self.current = None;
+                self.done.clear();
+                *self.timeline.lock().unwrap() = Timeline::default();
+                self.announced = None;
+                return self.set_state(State::Stopped);
+            }
+        };
+        let format = source.info().clone();
+        // No longer than half the new track.
+        let left = format.duration.map_or(f64::MAX, |d| (d - base).max(0.0) / 2.0 / fade.speed.max(0.1) as f64);
+        let frames = ((fade.secs as f64).min(left) * self.rate as f64) as u64;
+        let mut old = Vec::new();
+        if self.state == State::Playing {
+            // The ring holds five seconds; for a longer fade, some more is decoded
+            // (not waited for: then it's shorter).
+            self.until = Some(Instant::now() + Duration::from_millis(500));
+            let mut decoded = Vec::new();
+            loop {
+                let to_come = self.written.saturating_sub(self.shared.frames_read.load(Ordering::Acquire)) + (self.backlog.len() / 2) as u64;
+                // (A little more: it's being played.)
+                if to_come >= frames + self.rate as u64 / 5 || self.until.is_some_and(|t| Instant::now() >= t) || self.replaced() {
+                    break;
+                }
+                let Some((_, Ok(Some(())))) = self.read(&mut decoded) else { break };
+                let rate = self.current.as_ref().map_or(self.rate, |(_, s)| s.info().rate);
+                self.convert(rate, &decoded);
+            }
+            self.until = None;
+        }
+        if self.replaced() {
+            // Stop, or yet another track: that comes first.
+            return;
+        }
+        let from = self.shared.frames_read.load(Ordering::Acquire);
+        if self.state == State::Playing {
+            old = self.unheard(from);
+            old.truncate(frames as usize * 2);
+        }
+        let ring = self.new_ring(from);
+        self.resampler = None;
+        self.stretch.reset();
+        self.speeds.retain(|k, _| *k > fade.id);
+        self.speeds.insert(fade.id, fade.speed);
+        self.starts.retain(|k, _| *k > fade.id);
+        (self.queued, self.opening) = (None, None);
+        self.done.clear();
+        (self.mixing, self.mixed, self.tail) = (!old.is_empty(), 0, old);
+        let rate = format.rate;
+        self.current = Some((fade.id, source));
+        self.convert(rate, &first);
+        // (Its place is where its first sample is, not where the ring is filled to.)
+        let speed = self.speed_of(fade.id, &format) as f64;
+        *self.timeline.lock().unwrap() =
+            Timeline { segments: [Segment { start: from, id: fade.id, base, format, speed }].into(), end: None, state: Some(self.state), opening: false };
+        self.announced = None;
+        self.hand_over(ring, from);
+        for cmd in fade.after.into_iter().rev() {
+            self.pending.push_front(cmd);
+        }
+    }
+
     fn command(&mut self, cmd: Cmd) {
+        // For the track that is opening, not the one still heard.
+        if let (Some(f), Cmd::Queue { .. } | Cmd::Unqueue | Cmd::Seek(_) | Cmd::Speed(_)) = (&mut self.fade, &cmd) {
+            f.after.push(cmd);
+            return;
+        }
         match cmd {
+            Cmd::Fade { id, input, speed, start, secs } => {
+                // Nothing heard to fade from: just another track.
+                if secs <= 0.0 || self.state != State::Playing || self.announced.is_none() {
+                    return self.command(Cmd::Load { id, input, play: true, speed, start });
+                }
+                self.begin_fade(id, input, speed, start, secs);
+            }
             Cmd::Load { id, input, play, speed, start } => {
+                self.fade = None;
                 self.flush();
                 self.speeds.clear();
                 self.speeds.insert(id, speed);
@@ -786,6 +1037,12 @@ impl Worker {
                 }
             }
             Cmd::Stop => {
+                if self.fade.take().is_some() {
+                    // The track meant isn't open yet: there is nothing to go back to.
+                    self.current = None;
+                    self.done.clear();
+                    self.timeline.lock().unwrap().opening = false;
+                }
                 self.back_to_audible();
                 self.flush();
                 self.queued = None;
@@ -929,6 +1186,10 @@ impl Worker {
     /// Sends Started when a track becomes audible, and Finished (and stops)
     /// once the last one has been heard to the end.
     fn announce(&mut self) {
+        // What is heard, or ends, isn't the track any more.
+        if self.fade.is_some() {
+            return;
+        }
         let read = self.shared.frames_read.load(Ordering::Acquire);
         let (heard, end) = {
             let t = self.timeline.lock().unwrap();

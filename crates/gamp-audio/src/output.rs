@@ -38,6 +38,14 @@ pub struct Shared {
     pub eq: std::sync::Mutex<Option<crate::EqSettings>>,
     /// Crossfade length, read by the decoder.
     pub crossfade_ms: AtomicU32,
+    /// A new ring to play from, whose first frame is this one of
+    /// `frames_read`: the output goes over to it at the very sample it's at.
+    pub ring: std::sync::Mutex<Option<(rtrb::Consumer<f32>, u64)>>,
+    /// The ring before, for the decoder to free (never in the callback).
+    pub old_ring: std::sync::Mutex<Option<rtrb::Consumer<f32>>>,
+    /// Everything taken from the ring (left), silence where it was empty.
+    #[cfg(test)]
+    pub heard: std::sync::Mutex<Vec<f32>>,
 }
 
 impl Shared {
@@ -58,6 +66,10 @@ impl Shared {
             rate: AtomicU32::new(48000),
             eq: std::sync::Mutex::new(None),
             crossfade_ms: AtomicU32::new(0),
+            ring: std::sync::Mutex::new(None),
+            old_ring: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            heard: Default::default(),
         }
     }
     /// The latest late requests, oldest first, and how many there were in all.
@@ -202,6 +214,19 @@ impl Tap {
     #[inline]
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize) {
         let s = &self.shared;
+        // Never waits, like the equalizer below.
+        if let Some((ring, from)) = s.ring.try_lock().ok().and_then(|mut r| r.take()) {
+            let old = std::mem::replace(&mut self.ring, ring);
+            // What was played while the new ring was filled is in both.
+            let past = (s.frames_read.load(Ordering::Acquire).saturating_sub(from) as usize * 2).min(self.ring.slots());
+            if let Ok(chunk) = self.ring.read_chunk(past) {
+                chunk.commit_all();
+            }
+            s.refilling.store(false, Ordering::Release);
+            if let Ok(mut o) = s.old_ring.try_lock() {
+                *o = Some(old);
+            }
+        }
         if s.flush.load(Ordering::Acquire) {
             let n = self.ring.slots();
             if let Ok(chunk) = self.ring.read_chunk(n) {
@@ -238,6 +263,8 @@ impl Tap {
                     (0.0, 0.0)
                 }
             };
+            #[cfg(test)]
+            s.heard.lock().unwrap().push(l);
             let mut lr = [l, r];
             self.eq.process(&mut lr);
             let [l, r] = lr;
