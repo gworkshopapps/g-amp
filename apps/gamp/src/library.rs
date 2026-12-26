@@ -188,6 +188,13 @@ impl App {
                     self.clear(&["srv_name", "srv_url", "srv_user", "srv_pass", "srv_otp"]);
                 }
                 self.lib.sources = s;
+                // Whatever was on its way has come.
+                if self.lib.said.1.ends_with('…') {
+                    self.lib.said.1.clear();
+                }
+                if self.lib.page == Page::Settings {
+                    self.lib_form();
+                }
                 self.lib_tree();
             }
             Reply::Listing { key, result } => {
@@ -1558,8 +1565,10 @@ mod tests {
         assert_eq!(at(&|w| matches!(w, W::Text(t) if t == "Wrong user name or password")), button + 1, "said under the button");
         app.lib_reply(Reply::Sources(vec![src("radio", "internet"), src("dlna-1", "network")]));
         assert_eq!((app.value("srv_url").as_str(), app.lib.fields["srv_pass"].value.as_str()), ("nas:4533", "hunter2"));
+        app.lib_reply(Reply::Message("Connecting…".into()));
         app.lib_reply(Reply::Sources(vec![src("radio", "internet"), src("dlna-1", "network"), src("subsonic-1", "network")]));
         assert_eq!((app.value("srv_url").as_str(), app.lib.fields["srv_pass"].value.as_str()), ("", ""));
+        assert!(!app.lib.view.form.iter().flatten().any(|w| matches!(w, W::Text(t) if t.starts_with("Connecting"))), "it's connected");
     }
 
     #[test]
