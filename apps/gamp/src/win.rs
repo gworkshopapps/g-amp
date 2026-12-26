@@ -112,6 +112,9 @@ pub struct Win {
     /// Fully covered or on another Space: nothing to draw for.
     pub occluded: bool,
     pub dirty: bool,
+    /// It got or lost the focus: its title bar is drawn even when the system
+    /// says it's covered (macOS doesn't always say when it no longer is).
+    pub refocused: bool,
     /// Shrinks a frame drawn bigger than the window (kept for its sizes).
     shrink: Option<gamp_ui::frame::Resampler>,
     /// The system's input method may compose text here.
@@ -147,7 +150,7 @@ pub fn release_closed() {
 
 impl Win {
     pub fn headless() -> Win {
-        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, ime: false, ime_new: false, shrink: None }
+        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, refocused: false, ime: false, ime_new: false, shrink: None }
     }
 
     /// A borderless window `size` logical pixels big at `pos` (desktop units).
@@ -460,6 +463,7 @@ impl Win {
         }
         let _ = buf.present();
         self.dirty = false;
+        self.refocused = false;
     }
 }
 

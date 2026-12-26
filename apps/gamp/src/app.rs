@@ -412,7 +412,17 @@ impl App {
     /// Opens the three windows stacked, the way Winamp starts.
     pub fn open_windows(&mut self, el: &ActiveEventLoop) {
         let scale = crate::win::units(el.primary_monitor().map(|m| m.scale_factor()).unwrap_or(1.0));
-        let (x, y) = ((200.0 * scale) as i32, (160.0 * scale) as i32);
+        // Gamp's first start: a size that suits the screen, and a place where
+        // the library fits beside the player on a small one.
+        let (mut x, mut y) = ((200.0 * scale) as i32, (160.0 * scale) as i32);
+        if let (None, Some(m)) = (&self.session, el.primary_monitor()) {
+            let (_, _, w, h) = crate::win::monitor_area(&m);
+            let stack = (main_window::HEIGHT + eq_window::HEIGHT) + self.pl.size().1;
+            self.size = first_size(h as f64 / scale / stack as f64, m.scale_factor());
+            let (wide, high) = ((main_window::WIDTH + self.lib.view.size().0) as f64 * self.size * scale, stack as f64 * self.size * scale);
+            x = x.min(((w as f64 - wide) / 2.0).max(0.0) as i32);
+            y = y.min(((h as f64 - high) / 2.0).max(30.0 * scale) as i32);
+        }
         let step = |h: u32| (h as f64 * scale * self.zoom()) as i32;
         let positions = [(Kind::Main, y), (Kind::Eq, y + step(main_window::HEIGHT)), (Kind::Playlist, y + step(main_window::HEIGHT) + step(eq_window::HEIGHT))];
         for (k, py) in positions {
@@ -563,7 +573,7 @@ impl App {
     }
 
     pub fn dirty_kinds(&self) -> Vec<Kind> {
-        let mut out: Vec<Kind> = self.wins.iter().filter(|(_, w)| w.dirty && w.visible && !w.occluded).map(|(k, _)| *k).collect();
+        let mut out: Vec<Kind> = self.wins.iter().filter(|(_, w)| w.dirty && w.visible && (!w.occluded || w.refocused)).map(|(k, _)| *k).collect();
         out.extend(self.menus.iter().enumerate().filter(|(_, m)| m.win.dirty).map(|(i, _)| Kind::Menu(i)));
         out
     }
@@ -1699,6 +1709,7 @@ impl App {
 
     /// Animation and housekeeping, about 30 times a second while busy.
     pub fn tick(&mut self) {
+        self.focus_tick();
         self.keep_docked();
         self.poll_audio();
         self.sleep_tick();
@@ -3308,7 +3319,31 @@ impl App {
         if focused {
             self.raise_all(k);
         }
-        self.mark(k);
+        if let Some(w) = self.win_mut(k) {
+            (w.dirty, w.refocused) = (true, true);
+        }
+    }
+
+    fn focused(&self, k: Kind) -> bool {
+        match k {
+            Kind::Main => self.main.focused,
+            Kind::Eq => self.eq.focused,
+            Kind::Playlist => self.pl.focused,
+            Kind::Library => self.lib.view.focused,
+            Kind::Vis => self.drop.focused,
+            Kind::Jump => self.jump.view.focused,
+            Kind::Info => self.info.view.focused,
+            Kind::Menu(_) => false,
+        }
+    }
+
+    /// The system's word on which window has the focus, not only its news: a
+    /// "lost it" that never came left a title bar lit.
+    fn focus_tick(&mut self) {
+        let lit: Vec<Kind> = self.wins.iter().filter(|(k, w)| self.focused(**k) && w.window.as_ref().is_some_and(|w| !w.has_focus())).map(|(k, _)| *k).collect();
+        for k in lit {
+            self.set_focus(k, false);
+        }
     }
 
     /// Like Winamp, the windows move as a group: clicking one brings every
@@ -3373,8 +3408,16 @@ fn fit_menu(mut items: Vec<Item>, max_h: u32) -> Vec<Item> {
     items
 }
 
+/// The size Gamp starts with the first time: the biggest that leaves half the
+/// screen free (`room`: how many player stacks fit above each other) and keeps
+/// the pixels even (`scale`: the screen's own).
+fn first_size(room: f64, scale: f64) -> f64 {
+    [2.0, 1.5].into_iter().find(|s| room >= 2.0 * s && (s * scale).fract() == 0.0).unwrap_or(1.0)
+}
+
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     fn tone(path: &std::path::Path, secs: u32) {
@@ -3413,6 +3456,29 @@ mod tests {
         app.win_mut(k).unwrap().cursor = (x, y);
         app.press(k, None);
         app.release(k, None);
+    }
+
+    #[test]
+    fn the_first_size_suits_the_screen() {
+        // Heights a window can use, in the system's units, and the screen's scale.
+        for (what, h, scale, want) in [("an old 1024 x 768", 738.0, 1.0, 1.0), ("a laptop", 900.0, 2.0, 1.0), ("Full HD", 1040.0, 1.0, 1.0), ("a 27-inch 5K", 1400.0, 2.0, 1.5), ("4K at 100%", 2120.0, 1.0, 2.0)] {
+            assert_eq!(super::first_size(h / 406.0, scale), want, "{what}");
+        }
+    }
+
+    /// A covered window still shows that it lost the focus.
+    #[test]
+    fn a_title_bar_never_stays_lit() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.set_focus(Kind::Eq, true);
+        for w in app.wins.values_mut() {
+            (w.dirty, w.refocused) = (false, false);
+        }
+        app.occluded(Kind::Eq, true);
+        app.mark(Kind::Eq);
+        assert!(!app.dirty_kinds().contains(&Kind::Eq), "covered: not drawn");
+        app.set_focus(Kind::Eq, false);
+        assert!(!app.eq.focused && app.dirty_kinds().contains(&Kind::Eq));
     }
 
     fn settle(app: &mut App) {

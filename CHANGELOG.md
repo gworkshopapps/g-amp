@@ -2,6 +2,14 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## 0.3.55 (2026-12-26)
+
+- Only the window you're in has a lit title bar: one could stay lit after you clicked somewhere else.
+- Equalizer: every slider's groove runs through the middle of its handle, the names are centred under them, and fine lines mark +12, 0 and -12 dB. In GAMP Modern and GAMP Classic.
+- GAMP Classic: the library's buttons and column headers, and the menus, have the windows' colours now instead of light grey.
+- The next button no longer shows a sliver of the one beside it, in every skin.
+- First start: Gamp picks a size that suits the screen (bigger on a large 4K or 5K one), and leaves room for the library on a small one. Yours stays as you set it.
+
 ## 0.3.54 (2026-12-26)
 
 - A song a server converts while it plays is waited for again when the server pauses for 15 seconds or more (0.3.53 ended it).

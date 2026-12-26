@@ -507,18 +507,23 @@ fn shufrep_bmp() -> Canvas {
 
 // ---- EQMAIN.BMP / EQ_EX.BMP ------------------------------------------------
 
+/// Where a thumb's middle is at each of these levels.
+const EQ_MARKS: [(i32, &str); 3] = [(43, "+12"), (69, "0"), (94, "-12")];
+
 fn eqmain_bmp() -> Canvas {
     let mut c = Canvas::new(275, 315, t().body);
     body(&mut c, 0, 0, 275, 116);
-    // Labels and the band names.
-    c.text(48, 39, "+12", t().label);
-    c.text(52, 66, "0", t().label);
-    c.text(48, 94, "-12", t().label);
-    for (i, l) in ["60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K"].iter().enumerate() {
-        let x = 78 + 18 * i as i32 + 7 - text_width(l) / 2;
-        c.text(x, 104, l, t().label);
+    // Labels and the band names, each centred on what it names: a slider's
+    // thumb is 11 wide from its second pixel on, so its middle is x + 6.
+    let centred = |c: &mut Canvas, mid: i32, y: i32, l: &str| c.text(mid - text_width(l) / 2, y, l, t().label);
+    for (y, l) in EQ_MARKS {
+        c.hline(74, y, 184, mix(t().body, t().body_hi, 0.45));
+        centred(&mut c, 56, y - 2, l);
     }
-    c.text(14, 104, "PREAMP", t().label);
+    for (i, l) in ["60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K"].iter().enumerate() {
+        centred(&mut c, 78 + 18 * i as i32 + 6, 104, l);
+    }
+    centred(&mut c, 27, 104, "PREAMP");
     lcd(&mut c, 86, 17, 113, 19);
     // Title bars.
     for y in [134, 149] {
@@ -543,12 +548,18 @@ fn eqmain_bmp() -> Canvas {
     // Slider frames: 28 of 14×63, 14 per row.
     for i in 0..28 {
         let (x, y) = (13 + (i % 14) * 15, 164 + (i / 14) * 65);
-        c.rect(x, y, 14, 63, t().body_dark);
-        c.sunken(x + 5, y, 4, 63, t().body_hi, t().body_lo);
+        // The window goes on behind the groove, marks and all.
+        for dy in 0..63 {
+            let p = c.img.get_pixel(76, (38 + dy) as u32).0;
+            c.hline(x, y + dy, 14, [p[0], p[1], p[2]]);
+        }
+        // Its middle is the thumb's.
+        c.sunken(x + 4, y, 5, 63, t().body_hi, t().body_lo);
+        c.rect(x + 5, y + 1, 3, 61, t().body_dark);
         let lv = i as f32 / 27.0;
         let col = mix([230, 50, 30], t().green, lv);
         let level = (61.0 * (1.0 - lv)) as i32;
-        c.rect(x + 6, y + 1 + level, 2, 61 - level, col);
+        c.rect(x + 5, y + 1 + level, 3, 61 - level, col);
     }
     for (y, sel) in [(164, false), (176, true)] {
         button(&mut c, 0, y, 11, 11, sel);
@@ -798,12 +809,10 @@ fn draw_skin(file: &str, name: &str, theme: &'static Theme) {
         zip.start_file(name, opts).unwrap();
         zip.write_all(text.as_bytes()).unwrap();
     }
-    if theme.fine {
-        // The library's buttons and headers.
-        let hex = |c: Rgb| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
-        zip.start_file("gamp.txt", opts).unwrap();
-        write!(zip, "Face={}\r\nLight={}\r\nDark={}\r\nInk={}\r\nInkOff={}\r\n", hex(theme.btn), hex(theme.btn_hi), hex(theme.btn_lo), hex(theme.icon), hex(theme.label)).unwrap();
-    }
+    // The library's buttons and headers, and the menus.
+    let hex = |c: Rgb| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+    zip.start_file("gamp.txt", opts).unwrap();
+    write!(zip, "Face={}\r\nLight={}\r\nDark={}\r\nInk={}\r\nInkOff={}\r\n", hex(theme.btn), hex(theme.btn_hi), hex(theme.btn_lo), hex(theme.icon), hex(theme.label)).unwrap();
     zip.finish().unwrap();
     println!("wrote {}", out.display());
 }
