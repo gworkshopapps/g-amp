@@ -796,8 +796,8 @@ pub async fn proxy(name: &str, up: Upstream, incoming: &HeaderMap) -> Result<Res
     }
     let every = h.get("icy-metaint").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n > 0);
     match every {
-        Some(every) if up.live => Ok(out.body(Body::from_stream(icy::strip(res.bytes_stream(), every, up.url.clone())))?),
-        _ => Ok(out.body(Body::from_stream(res.bytes_stream()))?),
+        Some(every) if up.live => Ok(out.body(Body::from_stream(icy::strip(crate::http::lively(res.bytes_stream()), every, up.url.clone())))?),
+        _ => Ok(out.body(Body::from_stream(crate::http::lively(res.bytes_stream())))?),
     }
 }
 
@@ -856,6 +856,7 @@ async fn icy(url: &str) -> Result<Response, ApiError> {
             Err(_) => Some((Err(std::io::Error::other("The station went quiet")), None)),
         }
     });
+    let audio = crate::http::lively(audio);
     let body = match every {
         Some(every) => Body::from_stream(icy::strip(audio, every, url.to_owned())),
         None => Body::from_stream(audio),
@@ -914,6 +915,33 @@ mod tests {
         assert_eq!(find("old-1").await.err().unwrap().0, StatusCode::NOT_FOUND);
         vault::store::delete().unwrap();
         vault::store::restart(true);
+    }
+
+    /// A connection that stands still in the middle ends in a second here (15
+    /// for real), not after the long wait a sleeping NAS gets for its first byte.
+    #[tokio::test]
+    async fn a_stream_that_stands_still_is_ended() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let _ = s.read(&mut [0; 2048]).await;
+                    // The first byte may take its time (longer than a stop in the middle).
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 100000\r\n\r\nabc").await;
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                });
+            }
+        });
+        let res = proxy("Station", Upstream::get(&url), &HeaderMap::new()).await.ok().unwrap();
+        let begun = std::time::Instant::now();
+        let mut body = res.into_body().into_data_stream();
+        use futures_util::StreamExt;
+        assert_eq!(&body.next().await.unwrap().unwrap()[..], b"abc");
+        assert!(body.next().await.unwrap().is_err() && begun.elapsed() < std::time::Duration::from_millis(1800), "{:?}", begun.elapsed());
     }
 
     /// An old station that goes quiet is given up, not waited for all day.

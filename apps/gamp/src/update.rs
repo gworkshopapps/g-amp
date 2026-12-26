@@ -608,6 +608,22 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(20));
     }
 
+    /// Nothing comes any more, however often it's asked: it ends, and says so.
+    #[test]
+    fn a_dead_download_is_given_up() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for s in l.incoming() {
+                held.push(s); // taken, never answered
+            }
+        });
+        let start = std::time::Instant::now();
+        assert!(fetched("dead", b"", &url, "").0.is_err());
+        assert!(start.elapsed() < Duration::from_secs(40), "{:?}", start.elapsed());
+    }
+
     /// Everybody's line being slow is no reason never to finish.
     #[test]
     fn a_slow_line_still_gets_there() {
