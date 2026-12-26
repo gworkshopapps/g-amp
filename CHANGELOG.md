@@ -4,6 +4,7 @@ What changed in each Gamp release. Downloads are on the Releases page.
 
 ## Unreleased
 
+- Undo: many single songs played one after the other no longer push your own playlist out of reach.
 - A radio station or song whose connection stands still is connected again after 15 seconds, not a minute.
 
 ## 0.3.52 (2026-12-25)

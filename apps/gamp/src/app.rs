@@ -1097,7 +1097,9 @@ impl App {
     }
 
     fn place_entries(&mut self, entries: Vec<Entry>, replace: bool) {
-        if replace {
+        // Song after song played from the library: each a list of one, which
+        // mustn't push out the one somebody put together.
+        if replace && (self.playlist.entries.len() > 1 || self.undo.is_empty()) {
             self.keep_for_undo();
         }
         if replace || self.playlist.entries.is_empty() {
@@ -3663,6 +3665,12 @@ mod tests {
         undo(&mut app);
         assert_eq!((titles(&app), app.playlist.current), (all.clone(), 0), "what plays goes on");
         assert_eq!(app.main.state, PlayState::Playing);
+        // A dozen single songs later it is still one step away.
+        for i in 0..12 {
+            app.open_files(vec![dir.join(format!("0{} Song {}.wav", i % 4 + 1, i % 4))], true);
+        }
+        undo(&mut app);
+        assert_eq!(titles(&app), all);
         // CROP with nothing picked changes nothing; REM and the sorting come back.
         app.pl.selected.clear();
         app.pl_menu_action(PlMenu::Remove, 1, None);
