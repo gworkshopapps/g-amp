@@ -149,6 +149,15 @@ fn mac_block(rate: u32, supported: &cpal::SupportedBufferSize) -> cpal::BufferSi
     }
 }
 
+/// The same on Linux: about 45 ms, and two of them in hand. A sound card's own
+/// choice can be a quarter of that: being 10 ms late once was a crackle.
+fn linux_block(rate: u32, supported: &cpal::SupportedBufferSize) -> cpal::BufferSize {
+    match *supported {
+        cpal::SupportedBufferSize::Range { min, max } if min <= max => cpal::BufferSize::Fixed((2048 * (rate / 44_100).max(1)).clamp(min, max)),
+        _ => cpal::BufferSize::Default,
+    }
+}
+
 /// Where the sound goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OutputKind {
@@ -322,7 +331,13 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
     let config = device.default_output_config()?;
     let channels = config.channels() as usize;
     let mut stream_config: cpal::StreamConfig = config.config();
-    stream_config.buffer_size = if cfg!(target_os = "macos") { mac_block(config.sample_rate(), config.buffer_size()) } else { cpal::BufferSize::Default };
+    stream_config.buffer_size = if cfg!(target_os = "macos") {
+        mac_block(config.sample_rate(), config.buffer_size())
+    } else if cfg!(target_os = "linux") {
+        linux_block(config.sample_rate(), config.buffer_size())
+    } else {
+        cpal::BufferSize::Default
+    };
     match rate {
         Some(rate) => stream_config.sample_rate = rate,
         None => {
@@ -337,6 +352,7 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
         ($t:ty) => {{
             let (tap, lost, shared) = (tap.clone(), lost.clone(), shared.clone());
             let (timing, mut pace, mut zero) = (shared.clone(), Pace::default(), None);
+            let since = Instant::now();
             device.build_output_stream(
                 stream_config,
                 // Only ever held up while one stream takes over from another.
@@ -362,7 +378,8 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
                 move |e| {
                     log::warn!("audio output: {e}");
                     // (ALSA says so each time a stream starts, when nothing was heard.)
-                    if e.kind() == cpal::ErrorKind::Xrun && !cfg!(target_os = "linux") {
+                    let starting = cfg!(target_os = "linux") && (since.elapsed() < Duration::from_secs(1) || shared.paused.load(Ordering::Relaxed));
+                    if e.kind() == cpal::ErrorKind::Xrun && !starting {
                         shared.underruns.fetch_add(1, Ordering::Relaxed);
                     }
                     if e.kind() == cpal::ErrorKind::DeviceChanged {
@@ -376,12 +393,26 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
             )?
         }};
     }
+    // A device that won't have that size gets its own.
+    macro_rules! build_any {
+        ($t:ty) => {{
+            let first = (|| -> anyhow::Result<cpal::Stream> { Ok(build!($t)) })();
+            match first {
+                Err(e) if cfg!(target_os = "linux") && stream_config.buffer_size != cpal::BufferSize::Default => {
+                    log::info!("audio output: {:?} refused ({e})", stream_config.buffer_size);
+                    stream_config.buffer_size = cpal::BufferSize::Default;
+                    build!($t)
+                }
+                r => r?,
+            }
+        }};
+    }
     let stream = match config.sample_format() {
-        cpal::SampleFormat::F32 => build!(f32),
-        cpal::SampleFormat::I16 => build!(i16),
-        cpal::SampleFormat::U16 => build!(u16),
-        cpal::SampleFormat::I32 => build!(i32),
-        cpal::SampleFormat::F64 => build!(f64),
+        cpal::SampleFormat::F32 => build_any!(f32),
+        cpal::SampleFormat::I16 => build_any!(i16),
+        cpal::SampleFormat::U16 => build_any!(u16),
+        cpal::SampleFormat::I32 => build_any!(i32),
+        cpal::SampleFormat::F64 => build_any!(f64),
         other => anyhow::bail!("unsupported output format {other:?}"),
     };
     shared.started.store(true, Ordering::Release);

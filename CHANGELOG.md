@@ -2,9 +2,11 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.56 (2026-12-26)
 
 - Crossfade on Next and Previous too, if you like (Options › Crossfade › Also on Next and Previous): the song you hear plays on until the next one is ready, then one fades into the other. Not for radio, podcasts and audiobooks.
+- Linux: far fewer crackles on sound cards used without PulseAudio or PipeWire. Gamp keeps about 90 milliseconds of sound in the card, not 20, and counts what the card missed (`gamp status`).
+- `gamp status` right after a change of songs no longer tells the last song's position.
 
 ## 0.3.55 (2026-12-26)
 

@@ -921,6 +921,10 @@ impl App {
         self.seek_wait = None;
         match self.input_for(&entry) {
             Ok(input) => {
+                // Nor is the place in that track this one's (asked for before the next tick).
+                if self.resume.is_none() {
+                    self.main.elapsed = 0.0;
+                }
                 if play && entry.url.is_some() {
                     // Until the first sound (cleared on Started); a long mix can take a few seconds.
                     self.main.message = Some(tm(CONNECTING).into());
@@ -3528,7 +3532,9 @@ mod tests {
         assert!(app.fades_to(&song));
         assert!(!app.fades_to(&Entry { live: true, ..song.clone() }) && !app.fades_to(&Entry { spoken: true, ..song.clone() }));
         let before = app.player.dropouts();
+        assert!(app.main.elapsed > 0.0);
         app.step(true);
+        assert_eq!(app.main.elapsed, 0.0, "the new song's place, not the old one's");
         settle(&mut app);
         app.step(true);
         app.step(false);

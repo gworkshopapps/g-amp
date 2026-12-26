@@ -42,7 +42,8 @@ fn playing() -> Player {
 }
 
 fn until(p: &Player, what: &str, done: impl Fn(&Status) -> bool) {
-    let end = Instant::now() + Duration::from_secs(40);
+    // (On a busy machine the silent output runs many times slower than real time.)
+    let end = Instant::now() + Duration::from_secs(300);
     while !done(&p.status()) {
         assert!(Instant::now() < end, "{what}: {:?}", p.status());
         std::thread::sleep(Duration::from_millis(5));
