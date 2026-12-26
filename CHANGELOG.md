@@ -6,6 +6,7 @@ What changed in each Gamp release. Downloads are on the Releases page.
 
 - Undo: many single songs played one after the other no longer push your own playlist out of reach.
 - Synology: a password that was changed on the NAS is tried once, not for every song, so the NAS doesn't lock you out.
+- Japanese, Chinese and Korean can be typed in every field, with the system's own input method.
 - A radio station or song whose connection stands still is connected again after 15 seconds, not a minute.
 
 ## 0.3.52 (2026-12-25)

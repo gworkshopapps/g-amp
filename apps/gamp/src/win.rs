@@ -114,6 +114,8 @@ pub struct Win {
     pub dirty: bool,
     /// Shrinks a frame drawn bigger than the window (kept for its sizes).
     shrink: Option<gamp_ui::frame::Resampler>,
+    /// The system's input method may compose text here.
+    pub ime: bool,
 }
 
 // Closed windows wait here until the event loop's pass ends (Linux).
@@ -143,7 +145,7 @@ pub fn release_closed() {
 
 impl Win {
     pub fn headless() -> Win {
-        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, shrink: None }
+        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, ime: false, shrink: None }
     }
 
     /// A borderless window `size` logical pixels big at `pos` (desktop units).

@@ -169,6 +169,7 @@ impl ApplicationHandler<UserEvent> for Shell {
                 app.bare_key = Some(event.key_without_modifiers());
                 app.key(k, &event.logical_key, event.text.as_deref());
             }
+            WindowEvent::Ime(e) => app.ime(k, e),
             WindowEvent::DroppedFile(path) => app.dropped(k, path),
             _ => {}
         }
@@ -181,6 +182,7 @@ impl ApplicationHandler<UserEvent> for Shell {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let app = &mut self.app;
         app.flush_drops();
+        app.ime_tick();
         win::release_closed();
         // Animate on a clock, not on every event (redraws are events too).
         let now = Instant::now();

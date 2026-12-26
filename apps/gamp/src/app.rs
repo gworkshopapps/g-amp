@@ -3196,6 +3196,72 @@ impl App {
         self.sync_playlist();
     }
 
+    /// The field being typed in, in window `k`.
+    fn typing_in(&mut self, k: Kind) -> Option<&mut gamp_ui::library_window::Field> {
+        match k {
+            Kind::Library => match self.lib.focus.as_deref()? {
+                "search" => Some(&mut self.lib.view.search),
+                id => self.lib.fields.get_mut(id),
+            },
+            Kind::Jump => Some(&mut self.jump.view.search),
+            Kind::Info => self.info.focus.and_then(|i| self.info.view.fields.get_mut(i)).map(|(_, f)| f),
+            Kind::Vis if self.drop.finding => Some(&mut self.drop.find),
+            _ => None,
+        }
+    }
+
+    /// The input method is on only in a field that takes words: everywhere
+    /// else a key is a command, and must not become the start of one.
+    pub(crate) fn ime_tick(&mut self) {
+        for k in [Kind::Library, Kind::Jump, Kind::Info, Kind::Vis] {
+            let on = self.typing_in(k).is_some_and(|f| !f.password);
+            let Some(w) = self.wins.get_mut(&k).filter(|w| w.ime != on) else { continue };
+            w.ime = on;
+            if let Some(win) = &w.window {
+                win.set_ime_allowed(on);
+            }
+            if !on {
+                self.lib.fields.values_mut().chain([&mut self.lib.view.search, &mut self.jump.view.search, &mut self.drop.find]).for_each(|f| f.composing.clear());
+            }
+        }
+    }
+
+    pub fn ime(&mut self, k: Kind, e: winit::event::Ime) {
+        use winit::event::Ime;
+        let (composing, done) = match e {
+            Ime::Preedit(t, _) => (t, None),
+            Ime::Commit(t) => (String::new(), Some(t)),
+            Ime::Enabled | Ime::Disabled => (String::new(), None),
+        };
+        let Some(f) = self.typing_in(k) else { return };
+        f.composing = composing;
+        if let Some(t) = done {
+            // As if typed: it filters lists and the like.
+            self.key(k, &Key::Unidentified(winit::keyboard::NativeKey::Unidentified), Some(&t));
+        }
+        if k == Kind::Library && self.lib.view.form.is_some() {
+            self.lib_form();
+        }
+        self.ime_place(k);
+        self.mark(k);
+    }
+
+    /// Where the system puts its list of words: at the field.
+    fn ime_place(&self, k: Kind) {
+        use gamp_ui::library_window::Hot;
+        let hots = match k {
+            Kind::Library => &self.lib.hots,
+            Kind::Vis => &self.drop.hots,
+            _ => return,
+        };
+        let focus = if k == Kind::Library { self.lib.focus.as_deref().unwrap_or_default() } else { "search" };
+        let field = hots.iter().find(|(h, _)| matches!(h, Hot::Form(i) if i == focus) || focus == "search" && *h == Hot::Search);
+        if let (Some((_, r)), Some(win)) = (field, self.win(k).and_then(|w| w.window.as_ref())) {
+            let z = self.zoom();
+            win.set_ime_cursor_area(winit::dpi::LogicalPosition::new(r.0 as f64 * z, r.1 as f64 * z), winit::dpi::LogicalSize::new(r.2 as f64 * z, r.3 as f64 * z));
+        }
+    }
+
     pub fn set_focus(&mut self, k: Kind, focused: bool) {
         // Linux menus have no focus to lose: they close when Gamp's windows lose theirs.
         if MENUS_UNFOCUSED && !focused && !matches!(k, Kind::Menu(_)) && self.menu_opened.elapsed() > Duration::from_millis(300) {
@@ -3686,6 +3752,39 @@ mod tests {
         }
         assert!(!app.playlist.entries.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Japanese, Chinese and Korean are composed: shown as they come, taken when done.
+    #[test]
+    fn composed_words_reach_the_fields() {
+        use winit::event::Ime;
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        // Nowhere to type: nothing happens, and the letters stay commands.
+        app.ime(Kind::Library, Ime::Commit("あ".into()));
+        app.ime_tick();
+        assert!(!app.win(Kind::Library).is_some_and(|w| w.ime));
+        app.lib_open(crate::library::Page::Settings, true);
+        app.lib_focus(Some("folder_path".into()));
+        app.key(Kind::Library, &Key::Character("/".into()), Some("/"));
+        for so_far in ["o", "おn", "おん", "音"] {
+            app.ime(Kind::Library, Ime::Preedit(so_far.into(), None));
+        }
+        let f = &app.lib.fields["folder_path"];
+        assert_eq!((f.value.as_str(), f.composing.as_str()), ("/", "音"));
+        app.ime(Kind::Library, Ime::Preedit(String::new(), None));
+        app.ime(Kind::Library, Ime::Commit("音楽".into()));
+        app.key(Kind::Library, &Key::Character("1".into()), Some("1"));
+        let f = &app.lib.fields["folder_path"];
+        assert_eq!((f.value.as_str(), f.composing.as_str(), f.caret), ("/音楽1", "", 4));
+        app.redraw(Kind::Library);
+        // Jump to file filters by it.
+        app.playlist.set(vec![Entry::remote("/a".into(), "坂本龍一".into(), String::new(), None, false), Entry::remote("/b".into(), "Other".into(), String::new(), None, false)]);
+        app.jump_show(true);
+        app.ime(Kind::Jump, Ime::Commit("坂本".into()));
+        assert_eq!(app.jump.view.rows.len(), 1);
+        // A password is typed key by key.
+        app.lib_focus(Some("srv_pass".into()));
+        assert!(app.typing_in(Kind::Library).unwrap().password);
     }
 
     #[test]

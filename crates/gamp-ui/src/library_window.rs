@@ -47,6 +47,9 @@ pub struct Field {
     pub focused: bool,
     /// Characters before the caret.
     pub caret: usize,
+    /// A word on its way through the system's input method (Japanese,
+    /// Chinese, Korean): shown at the caret, not in `value` yet.
+    pub composing: String,
 }
 
 impl Field {
@@ -285,7 +288,9 @@ pub fn field(frame: &mut Frame, skin: &Skin, r: R, f: &Field) {
     }
     let shown = f.shown();
     // Keep the caret in view: scroll the text left if needed.
-    let before: String = shown.chars().take(f.caret).collect();
+    let typed: String = shown.chars().take(f.caret).collect();
+    let before = format!("{typed}{}", f.composing);
+    let shown = format!("{before}{}", shown.chars().skip(f.caret).collect::<String>());
     let caret_x = font::measure(&before, PX, false);
     let shift = (caret_x - (r.2 - 10)).max(0);
     let sw = (r.2 - 6).max(1);
@@ -294,6 +299,10 @@ pub fn field(frame: &mut Frame, skin: &Skin, r: R, f: &Field) {
     font::draw(&mut sub, 2 - shift, base - r.1, &shown, PX, st.normal, 4000, false);
     if f.focused {
         sub.fill(2 - shift + caret_x, 2, 1, r.3 - 4, argb(st.current));
+        if !f.composing.is_empty() {
+            let from = font::measure(&typed, PX, false);
+            sub.fill(2 - shift + from, r.3 - 3, caret_x - from, 1, argb(st.current));
+        }
     }
     frame.copy_from(&sub, 0, 1, sw, r.3 - 2, r.0 + 3, r.1 + 1);
 }
