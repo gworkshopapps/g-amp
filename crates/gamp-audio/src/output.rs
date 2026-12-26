@@ -140,6 +140,22 @@ impl Pace {
     }
 }
 
+/// Whether the card ran out of sound between two requests (Linux; not every
+/// sound system says so): more time went by than there was sound in hand.
+#[derive(Default)]
+struct Dry {
+    /// The last request: when, and how much there was then, with its answer (seconds).
+    last: Option<(f64, f64)>,
+}
+
+impl Dry {
+    fn step(&mut self, asked: f64, waiting: f64, len: f64) -> bool {
+        let last = self.last.replace((asked, waiting + len));
+        // (Asking wavers by a few milliseconds.)
+        last.is_some_and(|(at, had)| asked - at > had + 0.005)
+    }
+}
+
 /// How much sound the system asks for at a time on a Mac: about 20 ms. Its
 /// own choice is half that, which a busy moment uses up sooner.
 fn mac_block(rate: u32, supported: &cpal::SupportedBufferSize) -> cpal::BufferSize {
@@ -353,6 +369,9 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
             let (tap, lost, shared) = (tap.clone(), lost.clone(), shared.clone());
             let (timing, mut pace, mut zero) = (shared.clone(), Pace::default(), None);
             let since = Instant::now();
+            // Told by the system, or seen by the clock: one gap, counted once.
+            let told = Arc::new(AtomicBool::new(false));
+            let (heard, mut dry) = (told.clone(), Dry::default());
             device.build_output_stream(
                 stream_config,
                 // Only ever held up while one stream takes over from another.
@@ -370,6 +389,16 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
                             timing.note_late(Late { at, wait_ms: (wait * 1000.0).round() as u16, lost_ms: (lost * 1000.0).round() as u16 });
                         }
                     }
+                    if cfg!(target_os = "linux") {
+                        let t = info.timestamp();
+                        let len = (data.len() / channels) as f64 / stream_config.sample_rate as f64;
+                        let ran_dry = dry.step(since.elapsed().as_secs_f64(), t.playback.duration_since(t.callback).as_secs_f64(), len);
+                        // (The start of a stream is no gap, nor is a pause.)
+                        let playing = !timing.paused.load(Ordering::Relaxed) && since.elapsed() > Duration::from_secs(1);
+                        if (heard.swap(false, Ordering::AcqRel) || ran_dry) && playing {
+                            timing.underruns.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                     match tap.try_lock() {
                         Ok(mut tap) => tap.fill(data, channels),
                         Err(_) => data.fill(<$t as FromSample<f32>>::from_sample_(0.0f32)),
@@ -377,10 +406,12 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
                 },
                 move |e| {
                     log::warn!("audio output: {e}");
-                    // (ALSA says so each time a stream starts, when nothing was heard.)
-                    let starting = cfg!(target_os = "linux") && (since.elapsed() < Duration::from_secs(1) || shared.paused.load(Ordering::Relaxed));
-                    if e.kind() == cpal::ErrorKind::Xrun && !starting {
-                        shared.underruns.fetch_add(1, Ordering::Relaxed);
+                    if e.kind() == cpal::ErrorKind::Xrun {
+                        if cfg!(target_os = "linux") {
+                            told.store(true, Ordering::Release);
+                        } else {
+                            shared.underruns.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                     if e.kind() == cpal::ErrorKind::DeviceChanged {
                         shared.reconnected.fetch_add(1, Ordering::Relaxed);
@@ -536,6 +567,19 @@ mod tests {
         assert!(is_lost(DeviceNotAvailable));
         assert_eq!(is_lost(StreamInvalidated), !cfg!(target_os = "linux"));
         assert!(![Xrun, RealtimeDenied, DeviceChanged].into_iter().any(is_lost));
+    }
+
+    /// By the clock alone, whatever the sound system says.
+    #[test]
+    fn a_card_that_ran_dry_is_seen() {
+        let (mut d, len) = (Dry::default(), 0.043);
+        // Asked every 43 ms, with one block still waiting.
+        assert!((0..50).all(|i| !d.step(i as f64 * len + (i % 3) as f64 * 0.003, len, len)));
+        // 70 ms late with 86 in hand: no harm. Then 120: silence for a moment.
+        let t = 49.0 * len;
+        assert!(!d.step(t + 0.07, 0.016, len));
+        assert!(d.step(t + 0.07 + 0.12, 0.0, len));
+        assert!(!d.step(t + 0.07 + 0.12 + len, 0.0, len + 0.001));
     }
 
     #[test]
