@@ -202,6 +202,10 @@ async fn post_config(Json(patch): Json<ConfigPatch>, dropbox_redirect: String) -
         let mut out: Vec<PathBuf> = Vec::new();
         for f in folders {
             let p = expand_home(f.trim());
+            // A new one has to be there. (One from before may just not be connected.)
+            if !before.contains(&p) && !p.is_dir() {
+                return Err(err(StatusCode::BAD_REQUEST, format!("There is no folder {}", p.display())));
+            }
             if !out.contains(&p) {
                 out.push(p);
             }
@@ -385,6 +389,24 @@ pub async fn serve(port: u16) -> anyhow::Result<tokio::net::TcpListener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder that isn't there is said so, and the ones there are stay.
+    #[tokio::test]
+    async fn a_missing_folder_is_refused() {
+        store::init(std::env::temp_dir().join(format!("gamp-core-links-{}", std::process::id())), None);
+        let post = |f: Vec<String>| post_config(Json(ConfigPatch { folders: Some(f), soundcloud_profile: None, dropbox_key: None }), String::new());
+        let here = std::env::temp_dir().join(format!("gamp-core-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&here).unwrap();
+        let here = here.to_string_lossy().into_owned();
+        assert!(post(vec![here.clone()]).await.is_ok());
+        let said = post(vec![here.clone(), "/no/such/folder".into()]).await.err().unwrap().1;
+        assert!(said.contains("There is no folder"), "{said}");
+        assert_eq!(store::config().await.folders, [PathBuf::from(&here)]);
+        // One that was there before may only be unplugged.
+        std::fs::remove_dir_all(&here).unwrap();
+        assert!(post(vec![here]).await.is_ok());
+        assert!(post(vec![]).await.is_ok());
+    }
 
     /// Other sites must not reach the server through your browser, under
     /// their own name re-pointed here or from a sandboxed frame ("null").

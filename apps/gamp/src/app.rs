@@ -191,6 +191,8 @@ pub struct App {
     /// Files still being read, in the order they were opened.
     pub(crate) opening: std::collections::VecDeque<Opening>,
     pub(crate) open_wait: Duration,
+    /// The playlist before each of the last changes that took rows away: ⌘Z, Ctrl+Z.
+    undo: Vec<(Vec<Entry>, usize)>,
     /// When files last came from another start of Gamp (see `remote`).
     pub(crate) batch: Option<Instant>,
     /// When to refresh the source list (after a DLNA search).
@@ -361,6 +363,7 @@ impl App {
             social: crate::social::Social::new(&data_dir()),
             lib_open_at_start: false,
             opening: Default::default(),
+            undo: Vec::new(),
             // Tests read what they opened straight away.
             open_wait: if cfg!(test) { Duration::from_secs(60) } else { OPEN_WAIT },
             session: None,
@@ -552,7 +555,7 @@ impl App {
             Kind::Info => self.info_redraw(),
             Kind::Menu(i) => {
                 if let Some(m) = self.menus.get_mut(i) {
-                    menu::draw(&mut m.win.frame, &m.items, m.hover);
+                    menu::draw(&mut m.win.frame, skin, &m.items, m.hover);
                     m.win.present();
                 }
             }
@@ -1094,6 +1097,9 @@ impl App {
     }
 
     fn place_entries(&mut self, entries: Vec<Entry>, replace: bool) {
+        if replace {
+            self.keep_for_undo();
+        }
         if replace || self.playlist.entries.is_empty() {
             self.playlist.set(entries);
             self.sync_playlist();
@@ -1258,12 +1264,8 @@ impl App {
                 }
             }
             Ask::MusicFolder => {
-                if let (Some(dir), Some(b)) = (first, &self.backend) {
-                    let mut f: Vec<String> = self.lib.config["folders"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-                    f.push(dir.to_string_lossy().into_owned());
-                    b.post("/api/config", serde_json::json!({ "folders": f }), true);
-                    b.post("/api/library/rescan", serde_json::json!({}), false);
-                    b.scan_status();
+                if let Some(dir) = first {
+                    self.lib_add_folder(dir.to_string_lossy().into_owned());
                 }
             }
             Ask::SavePlaylist => {
@@ -2259,6 +2261,8 @@ impl App {
             (PlMenu::Add, 1) => self.pick_folder(false),
             (PlMenu::Add, 2) => self.pick_files(false),
             (PlMenu::Remove, 0) => self.clear_playlist(),
+            // (Nothing picked: nothing to crop to. It used to take every row away.)
+            (PlMenu::Remove, 1) if self.pl.selected.is_empty() => {}
             (PlMenu::Remove, 1) => self.keep_only(self.pl.selected.clone()),
             (PlMenu::Remove, 2) => self.remove_selected(),
             (PlMenu::Remove, 3) => {
@@ -2347,16 +2351,58 @@ impl App {
         Some(Entry { title: i.title.clone(), artist: i.artist.clone(), ..e })
     }
 
+    fn keep_for_undo(&mut self) {
+        if !self.playlist.entries.is_empty() {
+            self.undo.push((self.playlist.entries.clone(), self.playlist.current));
+            // ponytail: ten steps, each a whole copy of the list.
+            if self.undo.len() > 10 {
+                self.undo.remove(0);
+            }
+        }
+    }
+
+    /// ⌘Z, Ctrl+Z: the playlist as it was before the last change. What plays goes on.
+    pub(crate) fn undo_playlist(&mut self) {
+        let Some((entries, current)) = self.undo.pop() else { return };
+        self.opening.clear();
+        let playing = self.playlist.current().filter(|_| self.main.state != PlayState::Stopped).map(|e| e.key());
+        let found = playing.and_then(|k| entries.iter().position(|e| e.key() == k));
+        self.playlist.set(entries);
+        self.playlist.current = found.unwrap_or(current).min(self.playlist.entries.len() - 1);
+        self.playlist.reshuffle();
+        self.pl.selected.clear();
+        if found.is_some() {
+            self.reordered();
+        } else {
+            self.relink(false, Some(self.playlist.current));
+        }
+        self.pl.reveal(self.playlist.current);
+        self.say("PLAYLIST IS BACK");
+    }
+
+    /// After the list was emptied: how to get it back.
+    fn say_undo(&mut self) {
+        if !self.undo.is_empty() {
+            self.say_f("{} BRINGS THE LIST BACK", &[&if cfg!(target_os = "macos") { "CMD+Z" } else { "CTRL+Z" }]);
+        }
+    }
+
     fn clear_playlist(&mut self) {
+        self.keep_for_undo();
         self.opening.clear();
         self.player.stop();
         self.playlist.set(Vec::new());
         self.ids.clear();
         self.pl.selected.clear();
         self.update_title();
+        self.say_undo();
     }
 
     fn keep_only(&mut self, keep: BTreeSet<usize>) {
+        if keep.len() == self.playlist.entries.len() {
+            return;
+        }
+        self.keep_for_undo();
         let was = self.playlist.current;
         let entries = std::mem::take(&mut self.playlist.entries);
         self.playlist.entries = entries.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, e)| e).collect();
@@ -2417,6 +2463,7 @@ impl App {
     }
 
     fn sort_playlist(&mut self, how: playlist::Sort) {
+        self.keep_for_undo();
         self.playlist.sort(how);
         self.pl.selected.clear();
         self.reordered();
@@ -2700,6 +2747,9 @@ impl App {
         }
         if self.donate_hidden {
             items.remove(3);
+        }
+        if !self.undo.is_empty() {
+            items.insert(0, Item::action("pl:undo", "Undo playlist change"));
         }
         items
     }
@@ -2996,6 +3046,7 @@ impl App {
             "pl:fav" => self.favorite(&self.pl.selected.clone()),
             "fav:playing" => self.favorite(&BTreeSet::from([self.playlist.current])),
             "pl:remove" => self.remove_selected(),
+            "pl:undo" => self.undo_playlist(),
             "lib:unfav" => self.lib_button("action:fav:remove"),
             "misc:reread" => self.reread_selected(),
             id if id.starts_with("sort:") => {
@@ -3120,7 +3171,9 @@ impl App {
                 _ => {}
             }
         }
-        if matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("q")) && self.modifiers.super_key() {
+        if cmd.is_none() && ctrl && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("z")) {
+            self.undo_playlist();
+        } else if matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("q")) && self.modifiers.super_key() {
             self.quit = true;
         } else if let Some(id) = cmd {
             self.menu_action(id, None);
@@ -3577,6 +3630,52 @@ mod tests {
         app.tick();
         assert_eq!(app.playlist.entries.len(), 1);
         assert_ne!(app.playlist.entries[0].title, "00 Pipe");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A list somebody put together is never gone for good by one click.
+    #[test]
+    fn a_playlist_comes_back() {
+        let dir = songs("undo", 4, 5);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        let titles = |a: &App| a.playlist.entries.iter().map(|e| e.title.clone()).collect::<Vec<_>>();
+        let undo = |a: &mut App| {
+            a.modifiers = ModifiersState::CONTROL;
+            a.key(Kind::Playlist, &Key::Character("z".into()), None);
+            a.modifiers = ModifiersState::empty();
+        };
+        app.open_files(vec![dir.clone()], true);
+        settle(&mut app);
+        let all = titles(&app);
+        assert_eq!(all.len(), 4);
+        app.play_index(2);
+        settle(&mut app);
+        // Cleared.
+        app.pl_menu_action(PlMenu::Remove, 0, None);
+        assert!(app.playlist.entries.is_empty() && app.main.message.as_deref().unwrap().contains("+Z"));
+        undo(&mut app);
+        assert_eq!((titles(&app), app.playlist.current), (all.clone(), 2));
+        // Another file in its place, from the Finder or the library.
+        app.open_files(vec![dir.join("01 Song 0.wav")], true);
+        settle(&mut app);
+        assert_eq!(app.playlist.entries.len(), 1);
+        undo(&mut app);
+        assert_eq!((titles(&app), app.playlist.current), (all.clone(), 0), "what plays goes on");
+        assert_eq!(app.main.state, PlayState::Playing);
+        // CROP with nothing picked changes nothing; REM and the sorting come back.
+        app.pl.selected.clear();
+        app.pl_menu_action(PlMenu::Remove, 1, None);
+        assert_eq!(titles(&app), all);
+        app.pl.selected = BTreeSet::from([1, 2]);
+        app.remove_selected();
+        assert_eq!(app.playlist.entries.len(), 2);
+        undo(&mut app);
+        assert_eq!(titles(&app), all);
+        // And the way back goes further than one step; then there's nothing left to undo.
+        for _ in 0..12 {
+            undo(&mut app);
+        }
+        assert!(!app.playlist.entries.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -88,6 +88,10 @@ pub struct LibState {
     pub config: Value,
     pub kind: usize,
     pub insecure: bool,
+    /// The part of Settings last used (`srv`, `folder`...), and what came of it: said there.
+    pub said: (String, String),
+    /// The server whose Remove was pressed once.
+    pub sure: Option<String>,
     pub scan: Option<gamp_core::library::Status>,
     pub anchor: Option<usize>,
     /// Each source's recent searches, newest first (kept in the session).
@@ -133,6 +137,8 @@ impl Default for LibState {
             config: Value::Null,
             kind: 0,
             insecure: false,
+            said: Default::default(),
+            sure: None,
             scan: None,
             anchor: None,
             recent: HashMap::new(),
@@ -177,6 +183,10 @@ impl App {
     pub(crate) fn lib_reply(&mut self, r: Reply) {
         match r {
             Reply::Sources(s) => {
+                // The server is in: the form is done with. (After a wrong password it stays as it was typed.)
+                if !self.lib.sources.is_empty() && s.iter().any(|n| n.group == "network" && !n.id.starts_with("dlna-") && !self.lib.sources.iter().any(|o| o.id == n.id)) {
+                    self.clear(&["srv_name", "srv_url", "srv_user", "srv_pass", "srv_otp"]);
+                }
                 self.lib.sources = s;
                 self.lib_tree();
             }
@@ -220,7 +230,18 @@ impl App {
                 if c["dlnaSearching"] == true && self.pending_refresh.is_none() {
                     self.pending_refresh = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
                 }
-                self.lib.config = c;
+                // (Nothing came: what is known stays. Adding a folder sends them all.)
+                if c.is_object() || !self.lib.config.is_object() {
+                    // The path typed is in (one that isn't there stays, to be put right).
+                    let n = |c: &serde_json::Value| c["folders"].as_array().map_or(0, Vec::len);
+                    if self.lib.config.is_object() && n(&c) > n(&self.lib.config) {
+                        self.clear(&["folder_path"]);
+                    }
+                    self.lib.config = c;
+                }
+                if matches!(&self.lib.page, Page::List { sid, .. } if sid == "local") {
+                    self.lib_show();
+                }
                 if self.lib.page == Page::Settings {
                     self.lib_form();
                 }
@@ -229,6 +250,10 @@ impl App {
             Reply::Message(m) => {
                 self.lib.view.status = m.clone();
                 self.main.message = None;
+                self.lib.said.1 = m.clone();
+                if self.lib.page == Page::Settings {
+                    self.lib_form();
+                }
                 // The settings form covers the status line, or the library is
                 // closed (Add to Favorites from the playlist): say it in the display.
                 let lib_hidden = !self.wins.get(&Kind::Library).is_some_and(|w| w.visible);
@@ -551,6 +576,11 @@ impl App {
         if listed && self.lib.page.key() != FAVORITES_KEY && !self.lib.actions.iter().any(|a| a.id == "fav:add") {
             buttons.push(("action:fav:add".into(), "Add to Favorites".into()));
         }
+        // Nothing here yet: the one button that helps.
+        let no_folders = self.lib.config["folders"].as_array().is_some_and(|f| f.is_empty());
+        if no_folders && self.lib.items.is_empty() && matches!(&self.lib.page, Page::List { sid, .. } if sid == "local") {
+            buttons = vec![("folder:add".into(), "Add folder…".into())];
+        }
         self.lib.view.buttons = buttons;
         let total: f64 = self.lib.items.iter().filter_map(|i| i.duration).sum();
         let hours = if total > 3600.0 { format!(" · {:.1} h", total / 3600.0) } else { String::new() };
@@ -854,6 +884,7 @@ impl App {
                 None => self.lib.view.status = "Select a skin first.".into(),
             },
             "skin:surprise" | "skin:default" => self.menu_action(id, None),
+            "folder:add" => self.ask(crate::dialog::Ask::MusicFolder),
             other => {
                 if let Some(action) = other.strip_prefix("action:") {
                     let sel = self.lib_selected();
@@ -1224,14 +1255,18 @@ impl App {
         };
         f.push(W::Row(vec![W::button("folder:add", "Add folder…"), W::button("folder:rescan", "Rescan"), W::Text(scan)]));
         f.push(W::Row(vec![self.field("folder_path"), W::button("folder:path", "Add path")]));
+        self.said(&mut f, "folder");
         if matches!(platform.as_str(), "macos" | "windows" | "linux") {
             f.push(W::Row(vec![self.field("share"), W::button("share:connect", "Connect to share")]));
+            self.said(&mut f, "share");
         }
 
         f.push(W::Heading("Media servers (at home or over the internet)".into()));
         f.push(W::Text("Plex, Jellyfin, Navidrome and other Subsonic servers, Synology Audio Station, WebDAV and Nextcloud. DLNA servers on your network appear by themselves.".into()));
         for s in self.lib.sources.iter().filter(|s| s.group == "network" && !s.id.starts_with("dlna-") && !s.id.starts_with("dropbox-") && !s.id.starts_with("cloud-")) {
-            f.push(W::Item { id: format!("srv:rm:{}", s.id), label: s.name.clone(), button: "Remove".into() });
+            // Its password goes with it: asked once more, on the same button.
+            let sure = self.lib.sure.as_deref() == Some(s.id.as_str());
+            f.push(W::Item { id: format!("srv:rm:{}", s.id), label: s.name.clone(), button: if sure { "Really remove?" } else { "Remove" }.into() });
         }
         f.push(W::Row(vec![W::button("plex:signin", "Sign in with Plex"), W::Text("Adds every Plex server on your account.".into())]));
         let (kid, klabel, kph) = KINDS[self.lib.kind % KINDS.len()];
@@ -1251,6 +1286,7 @@ impl App {
             f.push(W::Row(vec![self.field("srv_user"), self.field("srv_pass")]));
         }
         f.push(W::Row(vec![W::Check { id: "srv:insecure".into(), label: "Accept a self-signed certificate".into(), checked: self.lib.insecure }, W::button("srv:add", "Add server")]));
+        self.said(&mut f, "srv");
         f.push(W::Row(vec![W::button("dlna:search", "Search the network again")]));
 
         f.push(W::Heading("Dropbox, Google Drive and OneDrive".into()));
@@ -1277,6 +1313,7 @@ impl App {
         f.push(W::Heading("SoundCloud".into()));
         f.push(W::Text("No account needed: search SoundCloud, or paste any track, playlist or artist link into Search. For your likes and playlists, add your profile's address (they need to be public).".into()));
         f.push(W::Row(vec![self.field("sc_profile"), W::button("sc:save", "Save")]));
+        self.said(&mut f, "sc");
 
         f.push(W::Heading("Internet radio, podcasts, the Internet Archive and Audius".into()));
         f.push(W::Text("Nothing to set up: they're under Internet. Paste any stream address into Internet Radio › Search to play it.".into()));
@@ -1304,9 +1341,52 @@ impl App {
         self.mark(Kind::Library);
     }
 
+    /// What came of the last button in this part of Settings, right under it.
+    fn said(&self, f: &mut Vec<W>, part: &str) {
+        if self.lib.said.0 == part && !self.lib.said.1.is_empty() {
+            f.push(W::Text(t(&self.lib.said.1).to_owned()));
+        }
+    }
+
+    /// Whether to go on with this button. The first click on a server's Remove
+    /// asks; any other button is a no to that.
+    fn lib_form_sure(&mut self, id: &str) -> bool {
+        let before = self.lib.sure.take();
+        let Some(sid) = id.strip_prefix("srv:rm:").filter(|s| !s.starts_with("dropbox-")) else { return true };
+        if before.as_deref() == Some(sid) {
+            return true;
+        }
+        self.lib.sure = Some(sid.to_owned());
+        false
+    }
+
+    /// The music folders with `new` among them; None while they aren't known
+    /// (they are sent all together: the others would be forgotten).
+    fn folders_with(&self, new: String) -> Option<Vec<String>> {
+        let mut f: Vec<String> = self.lib.config["folders"].as_array()?.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        f.push(new);
+        Some(f)
+    }
+
+    pub(crate) fn lib_add_folder(&mut self, path: String) {
+        let folders = self.folders_with(path);
+        let Some(b) = &self.backend else { return };
+        let Some(f) = folders else {
+            b.config();
+            return b.note("Loading…");
+        };
+        b.post("/api/config", json!({ "folders": f }), true);
+        b.post("/api/library/rescan", json!({}), false);
+        b.scan_status();
+    }
+
     pub(crate) fn lib_form_action(&mut self, id: &str) {
         if self.social_action(id) || self.key_action(id) {
             return;
+        }
+        self.lib.said = (id.split(':').next().unwrap_or_default().to_owned(), String::new());
+        if !self.lib_form_sure(id) {
+            return self.lib_form();
         }
         let Some(b) = &self.backend else { return };
         let folders: Vec<String> = self.lib.config["folders"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
@@ -1315,11 +1395,7 @@ impl App {
             "folder:path" => {
                 let p = self.value("folder_path");
                 if !p.is_empty() {
-                    let mut f = folders.clone();
-                    f.push(p);
-                    b.post("/api/config", json!({ "folders": f }), true);
-                    b.post("/api/library/rescan", json!({}), false);
-                    self.clear(&["folder_path"]);
+                    self.lib_add_folder(p);
                 }
             }
             "folder:rescan" => {
@@ -1346,7 +1422,7 @@ impl App {
                 });
                 b.post("/api/accounts", body, true);
                 b.note("Connecting…");
-                self.clear(&["srv_pass", "srv_otp"]);
+                self.clear(&["srv_otp"]);
             }
             "plex:signin" => open_in_browser(&b.url("/auth/plex/login")),
             "dlna:search" => {
@@ -1422,6 +1498,68 @@ mod tests {
         app.lib.view.table.selected = BTreeSet::from([1]);
         app.lib_activate(1);
         assert_eq!(app.playlist.entries.len(), 1);
+    }
+
+    /// Remove on a server takes its password along: it asks once more. And a
+    /// sign-in that failed leaves the form as it was typed.
+    #[test]
+    fn a_server_is_not_removed_by_one_click() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        let nas = |id: &str| Source { id: id.into(), name: id.into(), group: "network".into(), roots: Vec::new(), search: false, needs_setup: false };
+        app.lib.sources = vec![nas("webdav-1"), nas("webdav-2")];
+        app.lib_open(Page::Settings, true);
+        let asks = |a: &mut App| {
+            a.lib_form();
+            a.lib.view.form.iter().flatten().filter_map(|w| if let W::Item { id, button, .. } = w { (button == "Really remove?").then(|| id.clone()) } else { None }).collect::<Vec<_>>()
+        };
+        assert!(asks(&mut app).is_empty());
+        app.lib_form_sure("srv:rm:webdav-1");
+        assert_eq!(asks(&mut app), ["srv:rm:webdav-1"]);
+        app.lib_form_sure("srv:rm:webdav-2");
+        assert_eq!(asks(&mut app), ["srv:rm:webdav-2"], "one at a time");
+        assert!(app.lib_form_sure("srv:rm:webdav-2"), "the second click is the yes");
+        app.lib_form_sure("srv:rm:webdav-1");
+        app.lib_form_sure("srv:insecure");
+        assert!(asks(&mut app).is_empty(), "another button is a no");
+    }
+
+    /// Music folders are saved all together: never before the ones there are known.
+    #[test]
+    fn a_new_folder_keeps_the_others() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        assert_eq!(app.folders_with("/new".into()), None, "not loaded yet");
+        app.lib_reply(Reply::Config(json!({ "folders": ["/a", "/b"] })));
+        // An answer that never came says nothing about the folders.
+        app.lib_reply(Reply::Config(serde_json::Value::Null));
+        assert_eq!(app.folders_with("/new".into()).unwrap(), ["/a", "/b", "/new"]);
+        // Without any, the library offers to add one.
+        let page = Page::List { sid: "local".into(), node: "audio".into(), title: "Local Media › Audio".into() };
+        app.lib.cache.insert(page.key(), Listing::of(vec![]));
+        app.lib_open(page, true);
+        app.lib_reply(Reply::Config(json!({ "folders": [] })));
+        assert_eq!(app.lib.view.buttons, [("folder:add".to_string(), "Add folder…".to_string())]);
+    }
+
+    /// A wrong password: the form stays as it was typed. The server is in: it's emptied.
+    #[test]
+    fn a_failed_sign_in_keeps_the_form() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        let src = |id: &str, group: &str| Source { id: id.into(), name: id.into(), group: group.into(), roots: Vec::new(), search: false, needs_setup: false };
+        app.lib_reply(Reply::Sources(vec![src("radio", "internet")]));
+        app.lib_open(Page::Settings, true);
+        for (id, v) in [("srv_url", "nas:4533"), ("srv_user", "ann"), ("srv_pass", "hunter2")] {
+            app.lib.fields.get_mut(id).unwrap().value = v.into();
+        }
+        app.lib.said.0 = "srv".into();
+        app.lib_reply(Reply::Message("Wrong user name or password".into()));
+        let form = app.lib.view.form.as_ref().unwrap();
+        let at = |what: &dyn Fn(&W) -> bool| form.iter().position(what).unwrap();
+        let button = at(&|w| matches!(w, W::Row(r) if r.iter().any(|w| matches!(w, W::Button { id, .. } if id == "srv:add"))));
+        assert_eq!(at(&|w| matches!(w, W::Text(t) if t == "Wrong user name or password")), button + 1, "said under the button");
+        app.lib_reply(Reply::Sources(vec![src("radio", "internet"), src("dlna-1", "network")]));
+        assert_eq!((app.value("srv_url").as_str(), app.lib.fields["srv_pass"].value.as_str()), ("nas:4533", "hunter2"));
+        app.lib_reply(Reply::Sources(vec![src("radio", "internet"), src("dlna-1", "network"), src("subsonic-1", "network")]));
+        assert_eq!((app.value("srv_url").as_str(), app.lib.fields["srv_pass"].value.as_str()), ("", ""));
     }
 
     #[test]

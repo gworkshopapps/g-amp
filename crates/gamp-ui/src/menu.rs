@@ -2,17 +2,35 @@
 //! navy highlight, check marks, separators and sub-menus. Drawn here so
 //! they look the same on every system.
 
+use gamp_skin::Skin;
+
 use crate::font;
 use crate::frame::{Frame, argb};
+use crate::library_window::mix;
 
-const FACE: [u8; 3] = [212, 208, 200];
-const HI: [u8; 3] = [255, 255, 255];
-const SHADOW: [u8; 3] = [128, 128, 128];
-const DARK: [u8; 3] = [64, 64, 64];
-const TEXT: [u8; 3] = [0, 0, 0];
-const GREY_TEXT: [u8; 3] = [128, 128, 128];
-const SEL: [u8; 3] = [10, 36, 106];
-const SEL_TEXT: [u8; 3] = [255, 255, 255];
+/// A menu's colours: Windows 98's, or those of a skin that has its own.
+struct Look {
+    face: [u8; 3],
+    hi: [u8; 3],
+    shadow: [u8; 3],
+    dark: [u8; 3],
+    text: [u8; 3],
+    grey: [u8; 3],
+    sel: [u8; 3],
+    sel_text: [u8; 3],
+}
+
+const CLASSIC: Look = Look { face: [212, 208, 200], hi: [255, 255, 255], shadow: [128, 128, 128], dark: [64, 64, 64], text: [0, 0, 0], grey: [128, 128, 128], sel: [10, 36, 106], sel_text: [255, 255, 255] };
+
+fn look(skin: &Skin) -> Look {
+    let (w, st) = (&skin.widgets, &skin.playlist);
+    if *w == gamp_skin::Widgets::default() {
+        return CLASSIC;
+    }
+    let face = mix(w.face, st.normal_bg, 0.45);
+    Look { face, hi: mix(face, w.light, 0.45), shadow: mix(face, w.dark, 0.7), dark: w.dark, text: w.ink, grey: mix(w.ink, face, 0.55), sel: st.selected_bg, sel_text: st.current }
+}
+
 const PX: f32 = 11.0;
 const ROW: i32 = 18;
 const SEP: i32 = 8;
@@ -103,35 +121,36 @@ pub fn item_top(items: &[Item], index: usize) -> i32 {
     3 + items.iter().take(index).map(Item::height).sum::<i32>()
 }
 
-pub fn draw(frame: &mut Frame, items: &[Item], hover: Option<usize>) {
+pub fn draw(frame: &mut Frame, skin: &Skin, items: &[Item], hover: Option<usize>) {
+    let c = look(skin);
     let (w, h) = size(items);
     frame.resize(w, h);
     let (w, h) = (w as i32, h as i32);
-    frame.fill(0, 0, w, h, argb(FACE));
+    frame.fill(0, 0, w, h, argb(c.face));
     // The raised Windows 98 border.
-    frame.fill(0, 0, w, 1, argb(FACE));
-    frame.fill(0, 0, 1, h, argb(FACE));
-    frame.fill(1, 1, w - 2, 1, argb(HI));
-    frame.fill(1, 1, 1, h - 2, argb(HI));
-    frame.fill(1, h - 2, w - 2, 1, argb(SHADOW));
-    frame.fill(w - 2, 1, 1, h - 2, argb(SHADOW));
-    frame.fill(0, h - 1, w, 1, argb(DARK));
-    frame.fill(w - 1, 0, 1, h, argb(DARK));
+    frame.fill(0, 0, w, 1, argb(c.face));
+    frame.fill(0, 0, 1, h, argb(c.face));
+    frame.fill(1, 1, w - 2, 1, argb(c.hi));
+    frame.fill(1, 1, 1, h - 2, argb(c.hi));
+    frame.fill(1, h - 2, w - 2, 1, argb(c.shadow));
+    frame.fill(w - 2, 1, 1, h - 2, argb(c.shadow));
+    frame.fill(0, h - 1, w, 1, argb(c.dark));
+    frame.fill(w - 1, 0, 1, h, argb(c.dark));
     let mut top = 3;
     for (i, item) in items.iter().enumerate() {
         match item {
             Item::Separator => {
-                frame.fill(4, top + 3, w - 8, 1, argb(SHADOW));
-                frame.fill(4, top + 4, w - 8, 1, argb(HI));
+                frame.fill(4, top + 3, w - 8, 1, argb(c.shadow));
+                frame.fill(4, top + 4, w - 8, 1, argb(c.hi));
                 top += SEP;
                 continue;
             }
             Item::Action { label, checked, enabled, shortcut, .. } => {
                 let on = hover == Some(i) && *enabled;
                 if on {
-                    frame.fill(3, top, w - 6, ROW, argb(SEL));
+                    frame.fill(3, top, w - 6, ROW, argb(c.sel));
                 }
-                let col = if !enabled { GREY_TEXT } else if on { SEL_TEXT } else { TEXT };
+                let col = if !enabled { c.grey } else if on { c.sel_text } else { c.text };
                 if *checked {
                     for (dx, dy) in [(0, 2), (1, 3), (2, 4), (3, 3), (4, 2), (5, 1), (6, 0)] {
                         frame.fill(8 + dx, top + 6 + dy, 1, 2, argb(col));
@@ -146,9 +165,9 @@ pub fn draw(frame: &mut Frame, items: &[Item], hover: Option<usize>) {
             Item::Submenu { label, .. } => {
                 let on = hover == Some(i);
                 if on {
-                    frame.fill(3, top, w - 6, ROW, argb(SEL));
+                    frame.fill(3, top, w - 6, ROW, argb(c.sel));
                 }
-                let col = if on { SEL_TEXT } else { TEXT };
+                let col = if on { c.sel_text } else { c.text };
                 font::draw(frame, 22, top + 13, crate::lang::t(label), PX, col, w - 40, false);
                 for d in 0..4 {
                     frame.fill(w - 12 + d, top + 5 + d, 1, 8 - 2 * d, argb(col));
@@ -173,13 +192,13 @@ mod tests {
         assert_eq!(hit(&items, 30, 3 + ROW + 2, w as i32), None);
         assert_eq!(hit(&items, 30, 3 + ROW + SEP + 2, w as i32), Some(2));
         let mut f = Frame::new(1, 1);
-        draw(&mut f, &items, Some(0));
+        draw(&mut f, &Skin::modern_skin(), &items, Some(0));
         if let Ok(dir) = std::env::var("GAMP_SNAPSHOTS") {
             f.to_image().save(format!("{dir}/menu.png")).unwrap();
         }
         let mut f2 = Frame::new(1, 1);
         f2.set_scale(2);
-        draw(&mut f2, &items, Some(0));
+        draw(&mut f2, &Skin::default_skin(), &items, Some(0));
         assert_eq!((f2.width, f2.height), (w * 2, h * 2));
         if let Ok(dir) = std::env::var("GAMP_SNAPSHOTS") {
             f2.to_image().save(format!("{dir}/menu@2x.png")).unwrap();

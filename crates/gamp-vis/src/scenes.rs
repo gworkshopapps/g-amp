@@ -326,17 +326,23 @@ impl Stage {
         let (cx, cy) = (cv.w as f32 / 2.0, half);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
         let rows = h.div_ceil(threads);
-        std::thread::scope(|s| {
-            for (part, chunk) in self.small.chunks_mut(rows * w).enumerate() {
-                let lut = &lut;
-                s.spawn(move || {
-                    for (i, px) in chunk.iter_mut().enumerate() {
-                        let (x, y) = ((i % w) as f32 * 2.0, (part * rows + i / w) as f32 * 2.0);
-                        *px = point(scene, f, lut, (x - cx) / half, (y - cy) / half);
-                    }
-                });
+        let fill = |part: usize, chunk: &mut [Rgb]| {
+            for (i, px) in chunk.iter_mut().enumerate() {
+                let (x, y) = ((i % w) as f32 * 2.0, (part * rows + i / w) as f32 * 2.0);
+                *px = point(scene, f, &lut, (x - cx) / half, (y - cy) / half);
             }
-        });
+        };
+        if threads == 1 {
+            // (In a browser there are no others.)
+            fill(0, &mut self.small);
+        } else {
+            std::thread::scope(|s| {
+                for (part, chunk) in self.small.chunks_mut(rows * w).enumerate() {
+                    let fill = &fill;
+                    s.spawn(move || fill(part, chunk));
+                }
+            });
+        }
         // Back to full size, mixed with the trails.
         for y in 0..cv.h {
             let (j, fy) = (y / 2, (y % 2) as f32 * 0.5);
