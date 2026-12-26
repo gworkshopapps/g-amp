@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.52 (2026-12-25)
 
 - **GAMP Modern**, a new look for the same windows (right-click › Skins). GAMP Classic stays, and the light line down its windows no longer breaks off at the title bars.
 - G-Drop: eight new visuals (Acid Tunnel, Third Eye, Liquid Acid, Fractal Bloom, Cymatics, Thousand Eyes, Electric Storm, Stardust Vortex) in place of the simple shapes, and new Fireworks, Digital Rain and Neon Rain. Bass, mids and treble each move something of their own.
@@ -10,6 +10,8 @@ What changed in each Gamp release. Downloads are on the Releases page.
 - **Undo for the playlist:** Ctrl+Z (⌘Z on a Mac) brings back what was removed, cleared, sorted or replaced, up to ten steps. REM › CROP with nothing selected no longer empties the list.
 - Settings: Remove on a server asks once more, a failed sign-in keeps what you typed, errors are said under the button you pressed, and a music folder that isn't there is refused.
 - An empty library has an Add folder… button.
+- G-Drop: two visuals that took twenty times as long to draw as the rest are as quick now.
+- `gamp --selftest` also does what people do most: folders, servers, playlists, skins, closing and opening again.
 
 ## 0.3.51 (2026-12-25)
 

@@ -3047,6 +3047,7 @@ impl App {
             "fav:playing" => self.favorite(&BTreeSet::from([self.playlist.current])),
             "pl:remove" => self.remove_selected(),
             "pl:undo" => self.undo_playlist(),
+            "pl:clear" => self.clear_playlist(),
             "lib:unfav" => self.lib_button("action:fav:remove"),
             "misc:reread" => self.reread_selected(),
             id if id.starts_with("sort:") => {

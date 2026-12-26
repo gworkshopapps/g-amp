@@ -774,12 +774,14 @@ impl GDrop {
 
     fn present(&mut self, p: &Params) {
         let g = 1.0 / p.gamma.max(0.1);
+        // The brightness curve, worked out once a frame, not for every point.
+        let curve: Vec<f32> = if g != 1.0 { (0..=1024).map(|i| (i as f32 / 1024.0).powf(g)).collect() } else { Vec::new() };
         for (o, px) in self.out.iter_mut().zip(&self.buf) {
             let mut c = [0u32; 3];
             for k in 0..3 {
                 let mut v = px[k].clamp(0.0, 1.0);
                 if g != 1.0 {
-                    v = v.powf(g);
+                    v = curve[(v * 1024.0 + 0.5) as usize];
                 }
                 if p.invert {
                     v = 1.0 - v;

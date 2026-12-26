@@ -3,13 +3,16 @@
 //! plays: a file straight through the engine, and a folder through the
 //! library, the local server and the HTTP reader. For CI on every OS.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gamp_audio::OutputKind;
+use gamp_ui::library_window::Hot;
 use gamp_ui::main_window::PlayState;
 use serde_json::json;
+use winit::keyboard::{Key, NamedKey};
 
-use crate::app::App;
+use crate::app::{App, Kind};
 use crate::backend::Backend;
 
 /// A 3-second mono tone as a WAV file.
@@ -44,6 +47,155 @@ fn wait(app: &mut App, secs: u64, what: &str, mut done: impl FnMut(&App) -> bool
     anyhow::bail!("timed out: {what} (state {:?}, status {:?})", app.main.state, app.lib.view.status)
 }
 
+/// Clicks what the library shows as `id`, where it shows it: scrolled to, pressed, let go.
+fn click(app: &mut App, id: &str) -> anyhow::Result<()> {
+    for scroll in 0..80 {
+        app.redraw(Kind::Library);
+        let at = app.lib.hots.iter().find(|(h, _)| matches!(h, Hot::Form(i) | Hot::Button(i) if i == id)).map(|(_, r)| (r.0 + r.2 / 2, r.1 + r.3 / 2));
+        if let Some(at) = at {
+            app.win_mut(Kind::Library).expect("a library").cursor = at;
+            app.press(Kind::Library, None);
+            app.release(Kind::Library, None);
+            app.tick();
+            return Ok(());
+        }
+        if scroll == 0 {
+            app.lib.view.form_scroll = 0;
+        }
+        app.lib_wheel(-1.0);
+    }
+    anyhow::bail!("nothing to click called {id}")
+}
+
+/// Types into the field `id`, after what's there is taken out.
+fn fill(app: &mut App, id: &str, text: &str) -> anyhow::Result<()> {
+    click(app, id)?;
+    app.key(Kind::Library, &Key::Named(NamedKey::End), None);
+    for _ in 0..60 {
+        app.key(Kind::Library, &Key::Named(NamedKey::Backspace), None);
+    }
+    for c in text.chars() {
+        app.key(Kind::Library, &Key::Character(c.to_string().into()), Some(&c.to_string()));
+    }
+    Ok(())
+}
+
+/// A WebDAV server that takes one password; what it was offered is counted.
+fn webdav(offered: Arc<Mutex<Vec<bool>>>) -> anyhow::Result<u16> {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = l.local_addr()?.port();
+    std::thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            let offered = offered.clone();
+            std::thread::spawn(move || {
+                let mut c = c;
+                let (mut req, mut buf) = (Vec::new(), [0u8; 2048]);
+                let _ = c.set_read_timeout(Some(Duration::from_millis(400)));
+                while let Ok(n) = c.read(&mut buf) {
+                    req.extend_from_slice(&buf[..n]);
+                    if n == 0 || req.ends_with(b"propfind>") || !req.starts_with(b"PROPFIND") {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&req).to_lowercase();
+                let ok = req.contains("basic yw5uonjpz2h0"); // ann:right
+                if req.contains("authorization:") {
+                    offered.lock().unwrap().push(ok);
+                }
+                let body = if ok { r#"<d:multistatus xmlns:d="DAV:"></d:multistatus>"# } else { "" };
+                let _ = write!(c, "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", if ok { "207 Multi-Status" } else { "401 Unauthorized" }, body.len());
+            });
+        }
+    });
+    Ok(port)
+}
+
+/// What a person does most, through the buttons and fields themselves.
+fn everyday(app: &mut App, root: &std::path::Path) -> anyhow::Result<()> {
+    use crate::library::Page;
+    let folders = |a: &App| a.lib.config["folders"].as_array().map_or(0, Vec::len);
+    let said = |a: &App, part: &str| a.lib.view.form.iter().flatten().any(|w| matches!(w, gamp_ui::library_window::W::Text(t) if t.contains(part)));
+    let servers = |a: &App| a.lib.sources.iter().filter(|s| s.id.starts_with("webdav-")).count();
+
+    // Settings: a folder that isn't there.
+    app.lib_open(Page::Settings, true);
+    let before = folders(app);
+    fill(app, "folder_path", "/no/such/folder")?;
+    click(app, "folder:path")?;
+    wait(app, 10, "a folder that isn't there is refused, in words", |a| said(a, "There is no folder"))?;
+    anyhow::ensure!(folders(app) == before && app.lib.fields["folder_path"].value == "/no/such/folder", "the folders changed");
+
+    // A server: the wrong password, then the right one, and nothing typed twice.
+    let offered = Arc::new(Mutex::new(Vec::new()));
+    let port = webdav(offered.clone())?;
+    for _ in 0..3 {
+        click(app, "srv:kind")?;
+    }
+    fill(app, "srv_url", &format!("127.0.0.1:{port}"))?;
+    fill(app, "srv_user", "ann")?;
+    fill(app, "srv_pass", "wrong")?;
+    click(app, "srv:add")?;
+    wait(app, 20, "a wrong password is said", |a| said(a, "wrong user name or password"))?;
+    anyhow::ensure!(servers(app) == 0 && *offered.lock().unwrap() == [false], "it went out {:?}", offered.lock().unwrap());
+    fill(app, "srv_pass", "right")?;
+    app.key(Kind::Library, &Key::Named(NamedKey::Enter), None);
+    wait(app, 20, "the right one signs in", |a| servers(a) == 1)?;
+    anyhow::ensure!(app.lib.fields["srv_url"].value.is_empty(), "the form is still full");
+    let id = app.lib.sources.iter().find(|s| s.id.starts_with("webdav-")).unwrap().id.clone();
+    click(app, &format!("srv:rm:{id}"))?;
+    wait(app, 5, "Remove asks first", |a| said_button(a, "Really remove?") && servers(a) == 1)?;
+    click(app, &format!("srv:rm:{id}"))?;
+    wait(app, 10, "and then removes it", |a| servers(a) == 0)?;
+
+    // A playlist: saved, cleared, opened again; and cleared by mistake.
+    let music = root.join("Music");
+    for i in 0..3 {
+        tone(&music.join(format!("Song {i}.wav")));
+    }
+    app.open_files(vec![music.clone()], true);
+    wait(app, 10, "a folder in the playlist", |a| a.playlist.entries.len() == 4)?;
+    let list = root.join("mine.m3u8");
+    app.answered(crate::dialog::Answer { ask: crate::dialog::Ask::SavePlaylist, paths: vec![list.clone()], yes: false });
+    app.menu_action("pl:clear", None);
+    anyhow::ensure!(app.playlist.entries.is_empty(), "not cleared");
+    app.menu_action("pl:undo", None);
+    anyhow::ensure!(app.playlist.entries.len() == 4, "undo: {} rows", app.playlist.entries.len());
+    app.menu_action("pl:clear", None);
+    app.open_files(vec![list], true);
+    wait(app, 10, "a saved playlist opens again", |a| a.playlist.entries.len() == 4 && a.main.state == PlayState::Playing)?;
+
+    // Skins: a good one, a broken one, and Gamp's own.
+    let (good, bad) = (root.join("good.wsz"), root.join("bad.wsz"));
+    std::fs::write(&good, gamp_skin::DEFAULT_SKIN)?;
+    std::fs::write(&bad, b"PK\x03\x04 not a skin")?;
+    app.open_files(vec![good], true);
+    anyhow::ensure!(app.skin_path.is_some() && app.playlist.entries.len() == 4, "a skin must not touch the playlist");
+    let had = app.skin_path.clone();
+    app.open_files(vec![bad], true);
+    anyhow::ensure!(app.skin_path == had && app.main.message.is_some(), "a broken skin is said, the old one stays");
+    app.menu_action("skin:modern", None);
+    anyhow::ensure!(app.skin_path.is_none(), "back to Gamp's own");
+    println!("ok: skins, a good one and a broken one");
+
+    // Closed and opened again: everything is there.
+    app.play_index(2);
+    app.save_session();
+    let backend = app.backend.take();
+    *app = App::new(OutputKind::Null, backend)?;
+    app.load_session();
+    anyhow::ensure!(app.playlist.entries.len() == 4 && app.playlist.current == 2, "{} rows, at {}", app.playlist.entries.len(), app.playlist.current);
+    println!("ok: closed and opened again, the list is there");
+    app.player.stop();
+    app.lib_start();
+    wait(app, 10, "settings again", |a| a.lib.config.is_object())?;
+    Ok(())
+}
+
+fn said_button(a: &App, label: &str) -> bool {
+    a.lib.view.form.iter().flatten().any(|w| matches!(w, gamp_ui::library_window::W::Item { button, .. } if button == label))
+}
+
 pub fn run() -> anyhow::Result<()> {
     let root = std::env::temp_dir().join(format!("gamp-selftest-{}", std::process::id()));
     let music = root.join("Music");
@@ -73,6 +225,8 @@ pub fn run() -> anyhow::Result<()> {
     wait(&mut app, 10, "it plays through the local server", |a| a.main.state == PlayState::Playing && a.main.elapsed > 0.3)?;
     app.player.seek(2.0);
     wait(&mut app, 5, "seeking over HTTP", |a| a.main.elapsed >= 2.0)?;
+
+    everyday(&mut app, &root)?;
 
     // Online, when asked: a pasted SoundCloud link plays and seeks.
     if let Ok(link) = std::env::var("GAMP_SELFTEST_LINK") {
