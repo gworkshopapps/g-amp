@@ -8,7 +8,8 @@ What changed in each Gamp release. Downloads are on the Releases page.
 - Equalizer: every slider's groove runs through the middle of its handle, the names are centred under them, and fine lines mark +12, 0 and -12 dB. In GAMP Modern and GAMP Classic.
 - GAMP Classic: the library's buttons and column headers, and the menus, have the windows' colours now instead of light grey.
 - The next button no longer shows a sliver of the one beside it, in every skin.
-- First start: Gamp picks a size that suits the screen (bigger on a large 4K or 5K one), and leaves room for the library on a small one. Yours stays as you set it.
+- First start: Gamp picks a size that suits the screen (it was tiny on a 4K one), the next one up if Windows is set to larger text, and a place where the library fits beside the player. Yours stays as you set it.
+- Nothing is cut off in small windows any more, in any language: buttons, checkboxes and long lines go on in the next line.
 
 ## 0.3.54 (2026-12-26)
 

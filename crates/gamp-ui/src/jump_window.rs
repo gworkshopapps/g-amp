@@ -123,7 +123,6 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
 
     // Status and buttons.
     let by = l.1 + l.3 + 4;
-    font::draw(frame, ix + 4, by + 12, &v.status, PX, st.normal, iw / 2, false);
     let mut x = ix + iw - 2;
     for (id, label) in [("close", "Close"), ("play", "Play")] {
         let bw = button_w(label);
@@ -133,6 +132,8 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
         hots.push((Hot::Button(id.into()), r));
         x -= 6;
     }
+    let room = x - ix - 4;
+    font::draw(frame, ix + 4, by + 12, &font::ellipsize(&v.status, PX, room, false), PX, st.normal, room, false);
     hots
 }
 

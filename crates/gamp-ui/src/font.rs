@@ -156,6 +156,21 @@ fn blend(dst: u32, color: [u8; 3], a: u8) -> u32 {
     0xFF00_0000 | mix(r, color[0]) << 16 | mix(g, color[1]) << 8 | mix(b, color[2])
 }
 
+thread_local! {
+    /// Texts that didn't fit where they were drawn (when somebody asks: see `watch_cuts`).
+    static CUTS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// From now on this thread notes every text that is cut off (for the self-test).
+pub fn watch_cuts() {
+    CUTS.with(|c| *c.borrow_mut() = Some(Vec::new()));
+}
+
+/// The texts cut off since the last call.
+pub fn take_cuts() -> Vec<String> {
+    CUTS.with(|c| c.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
 /// Draws `text` with its baseline at `y`, clipped to `[x, x + max_w)`.
 /// Returns the width drawn.
 /// All in layout pixels; on a frame of scale `k` the letters are drawn
@@ -169,6 +184,13 @@ pub fn draw(frame: &mut Frame, x: i32, y: i32, text: &str, px: f32, color: [u8; 
         let (m, bitmap) = glyph(c, px, bold);
         let gx = pen.round() as i32 + m.xmin;
         let gy = y - m.height as i32 - m.ymin;
+        if m.width > 0 && gx + m.width as i32 > limit.min(frame.width as i32) {
+            CUTS.with(|cuts| {
+                if let Some(cuts) = cuts.borrow_mut().as_mut() {
+                    cuts.push(text.to_owned());
+                }
+            });
+        }
         if gx + m.width as i32 > limit {
             break;
         }

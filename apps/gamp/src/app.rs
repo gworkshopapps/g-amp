@@ -418,7 +418,9 @@ impl App {
         if let (None, Some(m)) = (&self.session, el.primary_monitor()) {
             let (_, _, w, h) = crate::win::monitor_area(&m);
             let stack = (main_window::HEIGHT + eq_window::HEIGHT) + self.pl.size().1;
-            self.size = first_size(h as f64 / scale / stack as f64, m.scale_factor());
+            // The library beside it ends on the same line.
+            self.lib.view.height = stack;
+            self.size = first_size(h as f64 / scale / stack as f64, m.scale_factor(), crate::win::text_scale());
             let (wide, high) = ((main_window::WIDTH + self.lib.view.size().0) as f64 * self.size * scale, stack as f64 * self.size * scale);
             x = x.min(((w as f64 - wide) / 2.0).max(0.0) as i32);
             y = y.min(((h as f64 - high) / 2.0).max(30.0 * scale) as i32);
@@ -3410,9 +3412,12 @@ fn fit_menu(mut items: Vec<Item>, max_h: u32) -> Vec<Item> {
 
 /// The size Gamp starts with the first time: the biggest that leaves half the
 /// screen free (`room`: how many player stacks fit above each other) and keeps
-/// the pixels even (`scale`: the screen's own).
-fn first_size(room: f64, scale: f64) -> f64 {
-    [2.0, 1.5].into_iter().find(|s| room >= 2.0 * s && (s * scale).fract() == 0.0).unwrap_or(1.0)
+/// the pixels even (`scale`: the screen's own). Who has the system write
+/// bigger (`text`) gets the next size, even if it takes most of the screen.
+fn first_size(room: f64, scale: f64, text: f64) -> f64 {
+    let fits = |s: &f64, share: f64| room >= s * share && (s * scale).fract() == 0.0;
+    let size = [2.0, 1.5].into_iter().find(|s| fits(s, 2.0)).unwrap_or(1.0);
+    [1.5, 2.0].into_iter().find(|s| text >= 1.2 && *s > size && fits(s, 1.2)).unwrap_or(size)
 }
 
 #[cfg(test)]
@@ -3462,7 +3467,11 @@ mod tests {
     fn the_first_size_suits_the_screen() {
         // Heights a window can use, in the system's units, and the screen's scale.
         for (what, h, scale, want) in [("an old 1024 x 768", 738.0, 1.0, 1.0), ("a laptop", 900.0, 2.0, 1.0), ("Full HD", 1040.0, 1.0, 1.0), ("a 27-inch 5K", 1400.0, 2.0, 1.5), ("4K at 100%", 2120.0, 1.0, 2.0)] {
-            assert_eq!(super::first_size(h / 406.0, scale), want, "{what}");
+            assert_eq!(super::first_size(h / 406.0, scale, 1.0), want, "{what}");
+        }
+        // Large text: bigger, as long as it fits.
+        for (h, scale, want) in [(738.0, 1.0, 1.0), (900.0, 2.0, 1.5), (1040.0, 1.0, 2.0), (1400.0, 2.0, 2.0)] {
+            assert_eq!(super::first_size(h / 406.0, scale, 1.5), want, "{h} at {scale}");
         }
     }
 

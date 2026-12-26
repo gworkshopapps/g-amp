@@ -45,13 +45,19 @@ impl View {
 }
 
 const PANEL_W: i32 = WIDTH as i32 - 19 - 4;
-fn value_w() -> i32 {
-    PANEL_W - LABEL_W - 8
+/// As wide as the longest name in this language.
+fn label_w(v: &View) -> i32 {
+    let names = v.fields.iter().map(|(l, _)| l).chain(v.rows.iter().map(|(l, _)| l));
+    names.map(|l| font::measure(crate::lang::t(l), PX, false) + 10).max().unwrap_or(0).clamp(LABEL_W, PANEL_W / 2)
+}
+
+fn value_w(v: &View) -> i32 {
+    PANEL_W - label_w(v) - 8
 }
 
 /// How tall the window is for what it shows: everything wrapped, nothing cut.
 pub fn height(v: &View) -> u32 {
-    let rows: i32 = v.rows.iter().map(|(_, val)| lw::wrap(val, value_w()).len().max(1) as i32 * LINE + (ROW - LINE)).sum();
+    let rows: i32 = v.rows.iter().map(|(_, val)| lw::wrap(val, value_w(v)).len().max(1) as i32 * LINE + (ROW - LINE)).sum();
     let place = lw::wrap(&v.place, PANEL_W - 8).len() as i32 * LINE;
     let heading = lw::wrap(&v.heading, PANEL_W - 8).len().min(2) as i32 * LINE + 4;
     let fields = v.fields.len() as i32 * FIELD_H + if v.fields.is_empty() { 0 } else { 2 };
@@ -62,6 +68,7 @@ pub fn height(v: &View) -> u32 {
 
 pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
     let (w, h) = (WIDTH, height(v));
+    let label_w = label_w(v);
     frame.resize(w, h);
     let (w, h) = (w as i32, h as i32);
     let st = &skin.playlist;
@@ -96,8 +103,8 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
         if y + FIELD_H > bottom {
             break;
         }
-        font::draw(frame, p.0 + 4, y + 12, crate::lang::t(label), PX, dim, LABEL_W - 4, false);
-        let r = (p.0 + LABEL_W, y, p.2 - LABEL_W - 4, FIELD_H - 1);
+        font::draw(frame, p.0 + 4, y + 12, crate::lang::t(label), PX, dim, label_w - 4, false);
+        let r = (p.0 + label_w, y, p.2 - label_w - 4, FIELD_H - 1);
         field(frame, skin, r, f);
         hots.push((Hot::Form(label.clone()), r));
         y += FIELD_H;
@@ -109,12 +116,12 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
         if y + LINE > bottom {
             break;
         }
-        font::draw(frame, p.0 + 4, y + 11, crate::lang::t(label), PX, dim, LABEL_W - 4, false);
-        for line in lw::wrap(value, p.2 - LABEL_W - 8) {
+        font::draw(frame, p.0 + 4, y + 11, crate::lang::t(label), PX, dim, label_w - 4, false);
+        for line in lw::wrap(value, p.2 - label_w - 8) {
             if y + LINE > bottom {
                 break;
             }
-            font::draw(frame, p.0 + LABEL_W, y + 11, &line, PX, st.normal, p.2 - LABEL_W - 8, false);
+            font::draw(frame, p.0 + label_w, y + 11, &line, PX, st.normal, p.2 - label_w - 8, false);
             y += LINE;
         }
         y += ROW - LINE;
@@ -129,7 +136,6 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
 
     // Status and buttons.
     let by = p.1 + p.3 + 4;
-    font::draw(frame, ix + 4, by + 12, crate::lang::t(&v.status), PX, st.normal, iw / 3, false);
     let mut x = ix + iw - 2;
     let buttons: &[(&str, &str)] = if v.fields.is_empty() { &[("close", "Close"), ("copy", "Copy")] } else { &[("close", "Cancel"), ("save", "Save"), ("copy", "Copy")] };
     for (id, label) in buttons {
@@ -140,6 +146,8 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
         hots.push((Hot::Button((*id).into()), r));
         x -= 6;
     }
+    let room = x - ix - 4;
+    font::draw(frame, ix + 4, by + 12, &font::ellipsize(crate::lang::t(&v.status), PX, room, false), PX, st.normal, room, false);
     hots
 }
 

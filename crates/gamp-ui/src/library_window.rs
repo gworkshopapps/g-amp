@@ -177,7 +177,13 @@ impl View {
     pub fn table_rect(&self) -> R {
         let (x, y, w, h) = self.inner();
         let tx = x + TREE_W + 4;
-        (tx, y + 20, x + w - tx - 2, h - 20 - 22)
+        let tw = x + w - tx - 2;
+        let more = flow(&self.button_widths(), tw, BUTTON_GAP).last().map_or(0, |(line, _)| *line);
+        (tx, y + 20, tw, h - 20 - 22 - more * BUTTON_LINE)
+    }
+
+    fn button_widths(&self) -> Vec<i32> {
+        self.buttons.iter().map(|(_, label)| button_w(label)).collect()
     }
 
     pub fn visible_rows(&self) -> usize {
@@ -240,6 +246,26 @@ pub fn close_rect(w: i32) -> R {
     (w - 11, 3, 9, 9)
 }
 
+const BUTTON_GAP: i32 = 4;
+const BUTTON_LINE: i32 = 20;
+
+/// Things `widths` wide set beside each other, on the next line when there's
+/// no room left: the (line, x) of each.
+fn flow(widths: &[i32], room: i32, gap: i32) -> Vec<(i32, i32)> {
+    let (mut line, mut x) = (0, 0);
+    widths
+        .iter()
+        .map(|w| {
+            if x > 0 && x + w > room {
+                (line, x) = (line + 1, 0);
+            }
+            let at = (line, x);
+            x += w + gap;
+            at
+        })
+        .collect()
+}
+
 // ---- widgets ------------------------------------------------------------------
 
 fn bevel(frame: &mut Frame, skin: &Skin, r: R, down: bool) {
@@ -283,7 +309,7 @@ pub fn field(frame: &mut Frame, skin: &Skin, r: R, f: &Field) {
     frame.fill(r.0 + r.2 - 1, r.1, 1, r.3, edge);
     let base = r.1 + r.3 - 4;
     if f.value.is_empty() && !f.focused {
-        font::draw(frame, r.0 + 4, base, tr(&f.placeholder), PX, mix(st.normal, st.normal_bg, 0.45), r.2 - 8, false);
+        font::draw(frame, r.0 + 4, base, &font::ellipsize(tr(&f.placeholder), PX, r.2 - 8, false), PX, mix(st.normal, st.normal_bg, 0.45), r.2 - 8, false);
         return;
     }
     let shown = f.shown();
@@ -314,7 +340,11 @@ pub(crate) fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
 
 /// Words wrapped to `width`.
 pub fn wrap(text: &str, width: i32) -> Vec<String> {
-    let fits = |t: &str| font::measure(t, PX, false) <= width;
+    wrap_in(text, width, PX, false)
+}
+
+fn wrap_in(text: &str, width: i32, px: f32, bold: bool) -> Vec<String> {
+    let fits = |t: &str| font::measure(t, px, bold) <= width;
     let mut lines = Vec::new();
     for para in text.split('\n') {
         let mut line = String::new();
@@ -362,10 +392,13 @@ fn form_marked(frame: &mut Frame, skin: &Skin, area: R, items: &[W], scroll: i32
             W::Heading(t) => {
                 marks.push((t.clone(), y + scroll - ay));
                 y += 4;
-                if clip(y, 16) {
-                    font::draw(frame, ax + 6, y + 12, tr(t), 12.0, st.current, aw - 12, true);
+                for line in wrap_in(tr(t), aw - 12, 12.0, true) {
+                    if clip(y, 16) {
+                        font::draw(frame, ax + 6, y + 12, &line, 12.0, st.current, aw - 12, true);
+                    }
+                    y += 15;
                 }
-                y += 18;
+                y += 3;
             }
             W::Text(t) => {
                 for line in wrap(tr(t), aw - 12) {
@@ -388,7 +421,44 @@ fn form_marked(frame: &mut Frame, skin: &Skin, area: R, items: &[W], scroll: i32
     y + scroll - ay
 }
 
+/// Widgets side by side, on more lines when they don't fit on one; returns the height.
 fn row(frame: &mut Frame, skin: &Skin, at: (i32, i32, i32), items: &[W], pressed: &Option<Hot>, hots: &mut Vec<(Hot, R)>, visible: impl Fn(i32, i32) -> bool) -> i32 {
+    let (x, y, width) = at;
+    let widths: Vec<i32> = items
+        .iter()
+        .map(|w| match w {
+            W::Field(..) => 70,
+            W::Button { label, .. } => button_w(label),
+            W::Check { label, .. } => font::measure(tr(label), PX, false) + 20,
+            W::Text(t) => font::measure(tr(t), PX, false),
+            _ => width,
+        })
+        .collect();
+    let places = flow(&widths, width, 6);
+    let mut down = 0;
+    for line in 0..=places.last().map_or(0, |p| p.0) {
+        let here: Vec<usize> = (0..items.len()).filter(|i| places[*i].0 == line).collect();
+        let (Some(a), Some(b)) = (here.first(), here.last()) else { continue };
+        let at = (x, y + down, width);
+        down += match &items[*a] {
+            // Too long for any line: in words, like any text.
+            W::Text(t) if a == b && widths[*a] > width => {
+                let lines = wrap(tr(t), width);
+                for (n, l) in lines.iter().enumerate() {
+                    let ly = at.1 + n as i32 * 14;
+                    if visible(ly, ROW) {
+                        font::draw(frame, x, ly + 14, l, PX, mix(skin.playlist.normal, skin.playlist.normal_bg, 0.15), width, false);
+                    }
+                }
+                lines.len() as i32 * 14 + 10
+            }
+            _ => row_line(frame, skin, at, &items[*a..=*b], pressed, hots, &visible),
+        };
+    }
+    down
+}
+
+fn row_line(frame: &mut Frame, skin: &Skin, at: (i32, i32, i32), items: &[W], pressed: &Option<Hot>, hots: &mut Vec<(Hot, R)>, visible: &impl Fn(i32, i32) -> bool) -> i32 {
     let (x0, y, width) = at;
     let st = &skin.playlist;
     let h = 19;
@@ -399,6 +469,7 @@ fn row(frame: &mut Frame, skin: &Skin, at: (i32, i32, i32), items: &[W], pressed
             W::Button { label, .. } => button_w(label),
             W::Check { label, .. } => font::measure(tr(label), PX, false) + 20,
             W::Item { button, .. } => button_w(button),
+            W::Text(t) => font::measure(tr(t), PX, false),
             _ => 0,
         })
         .sum();
@@ -406,6 +477,7 @@ fn row(frame: &mut Frame, skin: &Skin, at: (i32, i32, i32), items: &[W], pressed
     let gaps = 6 * (items.len() as i32 - 1).max(0);
     let field_w = ((width - fixed - gaps) / fields).max(60);
     let mut x = x0;
+    let mut tall = h;
     for w in items {
         match w {
             W::Field(id, f) => {
@@ -428,8 +500,11 @@ fn row(frame: &mut Frame, skin: &Skin, at: (i32, i32, i32), items: &[W], pressed
                 x += r.2 + 6;
             }
             W::Check { id, label, checked } => {
-                let r = (x, y, font::measure(tr(label), PX, false) + 20, h);
-                if visible(y, h) {
+                let lines = wrap(tr(label), width - 20);
+                let w = lines.iter().map(|l| font::measure(l, PX, false)).max().unwrap_or(0) + 20;
+                let r = (x, y, w, h + (lines.len() as i32 - 1) * 14);
+                tall = tall.max(r.3);
+                if visible(y, r.3) {
                     let b = (x, y + 4, 11, 11);
                     frame.fill(b.0, b.1, b.2, b.3, argb(st.normal_bg));
                     let edge = argb(mix(st.normal, st.normal_bg, 0.5));
@@ -440,7 +515,9 @@ fn row(frame: &mut Frame, skin: &Skin, at: (i32, i32, i32), items: &[W], pressed
                     if *checked {
                         frame.fill(b.0 + 3, b.1 + 3, 5, 5, argb(st.current));
                     }
-                    font::draw(frame, x + 16, y + 14, tr(label), PX, st.normal, r.2, false);
+                    for (n, l) in lines.iter().enumerate() {
+                        font::draw(frame, x + 16, y + 14 + n as i32 * 14, l, PX, st.normal, r.2, false);
+                    }
                     hots.push((Hot::Form(id.clone()), r));
                 }
                 x += r.2 + 6;
@@ -466,7 +543,7 @@ fn row(frame: &mut Frame, skin: &Skin, at: (i32, i32, i32), items: &[W], pressed
             _ => {}
         }
     }
-    h + 5
+    tall + 5
 }
 
 // ---- the window ------------------------------------------------------------------
@@ -564,7 +641,7 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
         let cw = if i + 1 == v.table.columns.len() { t.0 + usable - cx } else { (usable as f32 * share / total) as i32 };
         let r = (cx, t.1, cw, ROW);
         bevel(frame, skin, r, v.pressed == Some(Hot::Header(i)));
-        font::draw(frame, cx + 4, t.1 + 11, tr(label), PX, skin.widgets.ink, cw - 6, false);
+        font::draw(frame, cx + 4, t.1 + 11, &font::ellipsize(tr(label), PX, cw - 6, false), PX, skin.widgets.ink, cw - 6, false);
         hots.push((Hot::Header(i), r));
         col_x.push((cx, cw));
         cx += cw;
@@ -605,13 +682,15 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
     hots.push((Hot::Scroll, sb));
 
     // Buttons and status under the table.
-    let by = t.1 + t.3 + 4;
-    let mut bx = t.0;
-    for (id, label) in &v.buttons {
-        let r = (bx, by, button_w(label), 17);
+    let (mut by, mut bx) = (t.1 + t.3 + 4, t.0);
+    let widths = v.button_widths();
+    let top = by;
+    for (((id, label), w), (line, x)) in v.buttons.iter().zip(&widths).zip(flow(&widths, t.2, BUTTON_GAP)) {
+        by = top + line * BUTTON_LINE;
+        let r = (t.0 + x, by, *w, 17);
         button(frame, skin, r, label, v.pressed == Some(Hot::Button(id.clone())), true);
         hots.push((Hot::Button(id.clone()), r));
-        bx += r.2 + 4;
+        bx = r.0 + r.2 + BUTTON_GAP;
     }
     let status = font::ellipsize(&shown(&v.status), PX, (t.0 + t.2 - bx - 4).max(0), false);
     let sw = font::measure(&status, PX, false);

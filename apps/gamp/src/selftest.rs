@@ -262,7 +262,48 @@ pub fn run() -> anyhow::Result<()> {
         app.redraw(k);
     }
     println!("ok: every window draws");
+    fits(&mut app)?;
     let _ = std::fs::remove_dir_all(&root);
     println!("selftest passed");
+    Ok(())
+}
+
+/// Nothing is cut off, in any language: the library as narrow as it goes, all
+/// of Settings, and the button rows the pages have.
+fn fits(app: &mut App) -> anyhow::Result<()> {
+    use gamp_ui::library_window::{MIN_HEIGHT, MIN_WIDTH};
+    let (was, size) = (app.lang.clone(), app.lib.view.size());
+    let mut cut = std::collections::BTreeSet::new();
+    gamp_ui::font::watch_cuts();
+    for (code, _) in gamp_ui::lang::LANGS {
+        app.set_lang(Some((*code).into()));
+        for kind in 0..6 {
+            // (So tall that all of Settings shows at once.)
+            (app.lib.view.width, app.lib.view.height, app.lib.kind) = (MIN_WIDTH, 6000, kind);
+            app.lib_form();
+            app.redraw(Kind::Library);
+            cut.extend(gamp_ui::font::take_cuts().into_iter().map(|t| format!("{code} settings: {t}")));
+            cut.extend(app.lib.hots.iter().filter(|(h, r)| matches!(h, Hot::Form(_)) && r.0 + r.2 > MIN_WIDTH as i32 - 10).map(|(h, _)| format!("{code} settings, over the edge: {h:?}")));
+        }
+        app.lib.view.form = None;
+        app.lib.view.height = MIN_HEIGHT;
+        let row = |l: &[&str]| l.iter().map(|b| (b.to_string(), b.to_string())).collect::<Vec<_>>();
+        for buttons in [row(&["Play", "Enqueue", "Play all", "Subscribe", "Add to Favorites"]), row(&["Play", "Enqueue", "Play all", "Unsubscribe", "Remove"]), row(&["Use skin", "Surprise me", "Original skin"])] {
+            app.lib.view.buttons = buttons.clone();
+            app.redraw(Kind::Library);
+            let (w, h) = (MIN_WIDTH as i32, MIN_HEIGHT as i32);
+            for (id, _) in &buttons {
+                let r = app.lib.hots.iter().find(|(h, _)| *h == Hot::Button(id.clone())).map(|(_, r)| *r);
+                if r.is_none_or(|r| r.0 + r.2 > w - 8 || r.1 + r.3 > h - 14) {
+                    cut.insert(format!("{code} button outside: {id}"));
+                }
+            }
+            cut.extend(gamp_ui::font::take_cuts().into_iter().map(|t| format!("{code} library: {t}")));
+        }
+    }
+    app.set_lang(was);
+    (app.lib.view.width, app.lib.view.height) = size;
+    anyhow::ensure!(cut.is_empty(), "cut off:\n{}", cut.into_iter().collect::<Vec<_>>().join("\n"));
+    println!("ok: nothing is cut off, in {} languages", gamp_ui::lang::LANGS.len());
     Ok(())
 }

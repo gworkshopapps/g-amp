@@ -69,6 +69,27 @@ fn visible_area(area: (i32, i32, i32, i32)) -> Option<(i32, i32, i32, i32)> {
     Some(flip(s.visibleFrame()))
 }
 
+/// How much bigger the person has Windows write (Settings › Accessibility ›
+/// Text size; the screen's own scale doesn't have it in it). 1 elsewhere: on
+/// Linux it's part of the scale, on a Mac each app has its own.
+pub fn text_scale() -> f64 {
+    #[cfg(windows)]
+    {
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn RegGetValueW(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut u32, len: *mut u32) -> i32;
+        }
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (mut percent, mut len) = (0u32, 4u32);
+        // HKEY_CURRENT_USER, a DWORD (RRF_RT_REG_DWORD); both names end in 0 and outlive the call.
+        let r = unsafe { RegGetValueW(0x8000_0001u32 as i32 as isize, wide("Software\\Microsoft\\Accessibility").as_ptr(), wide("TextScaleFactor").as_ptr(), 0x10, std::ptr::null_mut(), &mut percent, &mut len) };
+        if r == 0 && (100..=225).contains(&percent) {
+            return percent as f64 / 100.0;
+        }
+    }
+    1.0
+}
+
 /// Windows zooms and fades every new window in; a menu just appears.
 /// (Asked of the window before it first shows.)
 #[cfg(windows)]
