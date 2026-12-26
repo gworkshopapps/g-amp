@@ -3217,13 +3217,15 @@ impl App {
             let on = self.typing_in(k).is_some_and(|f| !f.password);
             let Some(w) = self.wins.get_mut(&k) else { continue };
             // (A pass later: winit has made the new input context by then.)
-            if std::mem::take(&mut w.ime_new) {
-                #[cfg(target_os = "linux")]
-                if let Some(win) = &w.window {
-                    crate::win::x11_refocus(win);
-                }
+            let new = std::mem::take(&mut w.ime_new);
+            #[cfg(target_os = "linux")]
+            if let Some(win) = w.window.as_ref().filter(|_| new) {
+                crate::win::x11_refocus(win);
             }
             if w.ime == on {
+                if new {
+                    self.ime_place(k);
+                }
                 continue;
             }
             w.ime = on;
@@ -3263,9 +3265,15 @@ impl App {
         let hots = match k {
             Kind::Library => &self.lib.hots,
             Kind::Vis => &self.drop.hots,
+            Kind::Jump => &self.jump.hots,
+            Kind::Info => &self.info.hots,
             _ => return,
         };
-        let focus = if k == Kind::Library { self.lib.focus.as_deref().unwrap_or_default() } else { "search" };
+        let focus = match k {
+            Kind::Library => self.lib.focus.as_deref().unwrap_or_default(),
+            Kind::Info => self.info.focus.and_then(|i| self.info.view.fields.get(i)).map_or("", |(label, _)| label),
+            _ => "search",
+        };
         let field = hots.iter().find(|(h, _)| matches!(h, Hot::Form(i) if i == focus) || focus == "search" && *h == Hot::Search);
         if let (Some((_, r)), Some(win)) = (field, self.win(k).and_then(|w| w.window.as_ref())) {
             let z = self.zoom();
