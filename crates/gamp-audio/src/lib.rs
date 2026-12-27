@@ -348,7 +348,7 @@ impl Player {
 
     /// The latest `out.len()` samples heard (mono), for visualizers.
     pub fn waveform(&self, out: &mut [f32]) {
-        self.analysis.lock().unwrap().latest(out)
+        self.analysis.lock().unwrap().latest(out, self.shared.waiting.load(Ordering::Relaxed) as usize)
     }
 }
 

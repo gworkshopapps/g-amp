@@ -6,14 +6,14 @@ use std::sync::Arc;
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
-/// Keeps the last few thousand samples from the output's tap.
+/// Keeps the last third of a second or so from the output's tap.
 pub struct Tap {
     rx: rtrb::Consumer<f32>,
     ring: Vec<f32>,
     pos: usize,
 }
 
-const KEEP: usize = 4096;
+const KEEP: usize = 32768;
 
 impl Tap {
     pub fn new(rx: rtrb::Consumer<f32>) -> Tap {
@@ -27,11 +27,12 @@ impl Tap {
         }
     }
 
-    /// The newest `out.len()` samples, oldest first.
-    pub fn latest(&mut self, out: &mut [f32]) {
+    /// The newest `out.len()` samples but for `back`, oldest first: those are
+    /// with the sound card already, but not heard yet.
+    pub fn latest(&mut self, out: &mut [f32], back: usize) {
         self.pull();
         let n = out.len().min(KEEP);
-        let start = (self.pos + KEEP - n) % KEEP;
+        let start = (self.pos + KEEP - n - back.min(KEEP - n)) % KEEP;
         for (i, o) in out.iter_mut().take(n).enumerate() {
             *o = self.ring[(start + i) % KEEP];
         }
@@ -94,6 +95,22 @@ pub fn bars(spectrum: &[f32], rate: u32, bars: usize, out: &mut Vec<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The picture goes with what is heard, not with what waits in the card.
+    #[test]
+    fn what_is_not_heard_yet_is_left_out() {
+        let (mut tx, rx) = rtrb::RingBuffer::new(50_000);
+        let mut tap = Tap::new(rx);
+        (0..40_000).for_each(|i| tx.push(i as f32).unwrap());
+        let mut out = [0.0; 4];
+        tap.latest(&mut out, 0);
+        assert_eq!(out, [39_996.0, 39_997.0, 39_998.0, 39_999.0]);
+        tap.latest(&mut out, 5000);
+        assert_eq!(out, [34_996.0, 34_997.0, 34_998.0, 34_999.0]);
+        // More than is kept: the oldest there is.
+        tap.latest(&mut out, 1 << 20);
+        assert_eq!(out[0], (40_000 - KEEP) as f32);
+    }
 
     #[test]
     fn a_tone_lights_its_bar() {

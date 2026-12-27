@@ -36,6 +36,8 @@ pub struct Shared {
     pub rate: AtomicU32,
     /// New EQ settings for the output to take up.
     pub eq: std::sync::Mutex<Option<crate::EqSettings>>,
+    /// Frames in the sound card, not heard yet (Linux, where they are many).
+    pub waiting: AtomicU32,
     /// Crossfade length, read by the decoder.
     pub crossfade_ms: AtomicU32,
     /// A new ring to play from, whose first frame is this one of
@@ -65,6 +67,7 @@ impl Shared {
             started: AtomicBool::new(true),
             rate: AtomicU32::new(48000),
             eq: std::sync::Mutex::new(None),
+            waiting: AtomicU32::new(0),
             crossfade_ms: AtomicU32::new(0),
             ring: std::sync::Mutex::new(None),
             old_ring: std::sync::Mutex::new(None),
@@ -396,7 +399,10 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
                     if cfg!(target_os = "linux") {
                         let t = info.timestamp();
                         let len = (data.len() / channels) as f64 / stream_config.sample_rate as f64;
-                        let ran_dry = dry.step(since.elapsed().as_secs_f64(), t.playback.duration_since(t.callback).as_secs_f64(), len);
+                        let waiting = t.playback.duration_since(t.callback).as_secs_f64();
+                        let ran_dry = dry.step(since.elapsed().as_secs_f64(), waiting, len);
+                        // (Half a block: it's looked at somewhere between two requests.)
+                        timing.waiting.store(((waiting + len / 2.0).min(0.5) * stream_config.sample_rate as f64) as u32, Ordering::Relaxed);
                         // (The start of a stream is no gap, nor is a pause.)
                         let playing = !timing.paused.load(Ordering::Relaxed) && since.elapsed() > Duration::from_secs(1);
                         // (Seen first, told a block later: still the same one.)
