@@ -14,7 +14,8 @@ lto = "thin"
 codegen-units = 4
 strip = true
 
-# cpal 0.18.2 with one change (look for PATCH in src/host/wasapi): on Windows,
-# the sound came back only once after the sound service restarted.
+# cpal 0.18.2 with two changes (look for PATCH in src/host). Windows: the sound came
+# back only once after the sound service restarted. Linux: ALSA's own mixer never got
+# more than a moment of sound, and crackled.
 [patch.crates-io]
-cpal = { git = "https://github.com/gworkshopapps/phosphor", rev = "5cbfe61ff101c5459e5be63062d721a30a483413" }
+cpal = { git = "https://github.com/gworkshopapps/phosphor", rev = "bf7b30b4ff431ec616cd645db02e3106166db7eb" }

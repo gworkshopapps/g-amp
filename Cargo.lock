@@ -854,7 +854,7 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.18.2"
-source = "git+https://github.com/gworkshopapps/phosphor?rev=5cbfe61ff101c5459e5be63062d721a30a483413#5cbfe61ff101c5459e5be63062d721a30a483413"
+source = "git+https://github.com/gworkshopapps/phosphor?rev=bf7b30b4ff431ec616cd645db02e3106166db7eb#bf7b30b4ff431ec616cd645db02e3106166db7eb"
 dependencies = [
  "alsa",
  "block2 0.6.2",
