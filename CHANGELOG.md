@@ -5,7 +5,7 @@ What changed in each Gamp release. Downloads are on the Releases page.
 ## 0.3.56 (2026-12-26)
 
 - Crossfade on Next and Previous too, if you like (Options › Crossfade › Also on Next and Previous): the song you hear plays on until the next one is ready, then one fades into the other. Not for radio, podcasts and audiobooks.
-- Linux: fixed crackles, in every version so far. They could be heard with PipeWire, and with the sound card used directly (without PulseAudio or PipeWire); with PulseAudio alone we found none. Gamp had only about 20 milliseconds of sound ready there; now it is about 90.
+- Linux: fixed crackles. They could be heard with PipeWire, and on computers without PulseAudio or PipeWire (ALSA's own mixer, or the sound card used directly); with PulseAudio we found none. Gamp had as little as 20 milliseconds of sound ready, at times next to nothing; now it is about 100.
 - Linux: `gamp status` tells every time the sound stopped short. It used to say 0, whatever happened.
 - `gamp status` right after a change of songs no longer tells the last song's position.
 

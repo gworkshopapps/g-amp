@@ -167,9 +167,12 @@ fn mac_block(rate: u32, supported: &cpal::SupportedBufferSize) -> cpal::BufferSi
 
 /// The same on Linux: about 45 ms, and two of them in hand. A sound card's own
 /// choice can be a quarter of that: being 10 ms late once was a crackle.
+/// ALSA's mixer has blocks of its own size, but more of them when it's left to
+/// choose: asked for two of its small ones, it would have less in hand.
 fn linux_block(rate: u32, supported: &cpal::SupportedBufferSize) -> cpal::BufferSize {
+    let block = 2048 * (rate / 44_100).max(1);
     match *supported {
-        cpal::SupportedBufferSize::Range { min, max } if min <= max => cpal::BufferSize::Fixed((2048 * (rate / 44_100).max(1)).clamp(min, max)),
+        cpal::SupportedBufferSize::Range { min, max } if (min..=max).contains(&block) => cpal::BufferSize::Fixed(block),
         _ => cpal::BufferSize::Default,
     }
 }
@@ -362,6 +365,7 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
             tap.eq.set_rate(config.sample_rate());
         }
     }
+    log::info!("audio output: {} Hz, blocks {:?} of {:?}", stream_config.sample_rate, stream_config.buffer_size, config.buffer_size());
     let lost = Arc::new(AtomicBool::new(false));
     let shared = tap.lock().unwrap().shared.clone();
     macro_rules! build {
@@ -371,7 +375,7 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
             let since = Instant::now();
             // Told by the system, or seen by the clock: one gap, counted once.
             let told = Arc::new(AtomicBool::new(false));
-            let (heard, mut dry) = (told.clone(), Dry::default());
+            let (heard, mut dry, mut counted) = (told.clone(), Dry::default(), None::<Instant>);
             device.build_output_stream(
                 stream_config,
                 // Only ever held up while one stream takes over from another.
@@ -395,7 +399,10 @@ fn open(tap: &Arc<Mutex<Tap>>, rate: Option<u32>) -> anyhow::Result<Opened> {
                         let ran_dry = dry.step(since.elapsed().as_secs_f64(), t.playback.duration_since(t.callback).as_secs_f64(), len);
                         // (The start of a stream is no gap, nor is a pause.)
                         let playing = !timing.paused.load(Ordering::Relaxed) && since.elapsed() > Duration::from_secs(1);
-                        if (heard.swap(false, Ordering::AcqRel) || ran_dry) && playing {
+                        // (Seen first, told a block later: still the same one.)
+                        let another = counted.is_none_or(|t| t.elapsed() > Duration::from_millis(300));
+                        if (heard.swap(false, Ordering::AcqRel) || ran_dry) && playing && another {
+                            counted = Some(Instant::now());
                             timing.underruns.fetch_add(1, Ordering::Relaxed);
                         }
                     }
@@ -567,6 +574,16 @@ mod tests {
         assert!(is_lost(DeviceNotAvailable));
         assert_eq!(is_lost(StreamInvalidated), !cfg!(target_os = "linux"));
         assert!(![Xrun, RealtimeDenied, DeviceChanged].into_iter().any(is_lost));
+    }
+
+    /// More than a card's own choice where it can be had, never less.
+    #[test]
+    fn linux_blocks_are_big_or_the_systems_own() {
+        use cpal::{BufferSize::*, SupportedBufferSize::*};
+        assert_eq!(linux_block(48_000, &Range { min: 16, max: 262_144 }), Fixed(2048));
+        assert_eq!(linux_block(192_000, &Range { min: 16, max: 262_144 }), Fixed(8192));
+        assert_eq!(linux_block(48_000, &Range { min: 1024, max: 1024 }), Default, "ALSA's mixer");
+        assert_eq!(linux_block(48_000, &Unknown), Default);
     }
 
     /// By the clock alone, whatever the sound system says.
