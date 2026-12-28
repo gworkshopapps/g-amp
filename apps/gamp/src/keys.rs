@@ -38,6 +38,7 @@ pub const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("win:vis", "G-Drop visualizer", "Windows", "Alt+K"),
     ("win:library", "Media Library", "Windows", "Alt+L"),
     ("win:gather", "Gather windows", "Windows", "Alt+W"),
+    ("menu", "Main menu", "Windows", "Alt+F"),
     ("skin:load", "Load skin…", "Skins", ""),
     ("skin:museum", "Skin Museum…", "Skins", "Alt+S"),
     ("skin:surprise", "Surprise me", "Skins", ""),
@@ -142,7 +143,10 @@ impl Keys {
     }
 
     pub fn command(&self, combo: &str) -> Option<&'static str> {
-        COMMANDS.iter().map(|c| c.0).find(|id| self.key(id) == combo)
+        // (The person's own first: a key they chose may be a newer version's default.)
+        let ids = || COMMANDS.iter().map(|c| c.0);
+        let own = |id: &&str| self.custom.contains_key(*id);
+        (!combo.is_empty()).then(|| ids().filter(own).chain(ids().filter(|id| !own(id))).find(|id| self.key(id) == combo)).flatten()
     }
 
     /// Gives `id` the key `k`; `steal` takes it from the command that has it.
@@ -208,6 +212,12 @@ mod tests {
         assert_eq!((k.key("play:play"), k.key("play:stop")), ("X".to_owned(), String::new()));
         k.reset("play:stop");
         assert!(k.custom.is_empty());
+        // Clear: no key, whatever else has none.
+        assert_eq!(k.set("play:stop", "", false), Pick::Done);
+        assert_eq!((k.key("play:stop"), k.command("V")), (String::new(), None));
+        // One's own key wins over the same default.
+        let own = Keys::load(BTreeMap::from([("win:vis".into(), "Alt+F".into())]));
+        assert_eq!(own.command("Alt+F"), Some("win:vis"));
         // Broken or unknown saved entries fall back to the default.
         let k = Keys::load(BTreeMap::from([("nope".into(), "Y".into()), ("play:next".into(), "Hyper+".into()), ("jump".into(), "F2".into())]));
         assert_eq!((k.key("play:next"), k.key("jump")), ("B".to_owned(), "F2".to_owned()));

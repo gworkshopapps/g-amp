@@ -94,6 +94,10 @@ pub struct LibState {
     pub sure: Option<String>,
     pub scan: Option<gamp_core::library::Status>,
     pub anchor: Option<usize>,
+    /// The row the arrow keys are at.
+    pub cursor: usize,
+    /// Tab's last stop, by number.
+    pub stop: usize,
     /// Each source's recent searches, newest first (kept in the session).
     pub recent: HashMap<String, Vec<String>>,
 }
@@ -141,6 +145,8 @@ impl Default for LibState {
             sure: None,
             scan: None,
             anchor: None,
+            cursor: 0,
+            stop: 0,
             recent: HashMap::new(),
         }
     }
@@ -500,7 +506,8 @@ impl App {
         let table = &mut self.lib.view.table;
         if !table.selected.is_empty() {
             let at = |row: usize| self.lib.items.get(row).and_then(|old| items.iter().position(|i| i.id == old.id));
-            self.lib.anchor = self.lib.anchor.and_then(at);
+            self.lib.anchor = self.lib.anchor.and_then(&at);
+            self.lib.cursor = at(self.lib.cursor).unwrap_or(0);
             table.selected = if table.selected.len() == 1 {
                 table.selected.iter().filter_map(|row| at(*row)).collect()
             } else {
@@ -613,6 +620,7 @@ impl App {
             }
             return;
         };
+        self.lib.view.focus = None;
         match &h {
             Hot::Resize => {
                 if let Some(w) = self.win(Kind::Library) {
@@ -621,23 +629,7 @@ impl App {
                 return;
             }
             Hot::Tree(i) => {
-                match self.lib.targets.get(*i).cloned() {
-                    Some(Target::Toggle(k)) => {
-                        if !self.lib.collapsed.remove(&k) {
-                            self.lib.collapsed.insert(k);
-                        }
-                        self.lib_tree();
-                    }
-                    Some(Target::Open { sid, node, title }) => self.lib_open(Page::List { sid, node, title }, true),
-                    Some(Target::Search { sid, title }) => self.lib_open(Page::Search { sid, title }, true),
-                    Some(Target::Recent { sid, title, query }) => self.lib_search_again(sid, title, query),
-                    Some(Target::Settings(section)) => {
-                        self.lib_open(Page::Settings, true);
-                        self.lib.view.form_scroll = section.and_then(|p| lw::heading_scroll(&self.skin, &self.lib.view, p)).unwrap_or(0);
-                    }
-                    None => {}
-                }
-                return;
+                return self.lib_tree_press(*i);
             }
             Hot::Search => {
                 self.lib_focus(Some("search".into()));
@@ -659,9 +651,11 @@ impl App {
                         sel.insert(i);
                     }
                     self.lib.anchor = Some(i);
+                    self.lib.cursor = i;
                 } else {
                     *sel = BTreeSet::from([i]);
                     self.lib.anchor = Some(i);
+                    self.lib.cursor = i;
                 }
             }
             Hot::Header(c) => self.lib_click_header(*c),
@@ -683,6 +677,26 @@ impl App {
         }
         self.lib.view.pressed = Some(h);
         self.mark(Kind::Library);
+    }
+
+    /// A row of the tree, clicked or by key: a group opens or closes, the rest is shown.
+    pub(crate) fn lib_tree_press(&mut self, i: usize) {
+        match self.lib.targets.get(i).cloned() {
+            Some(Target::Toggle(k)) => {
+                if !self.lib.collapsed.remove(&k) {
+                    self.lib.collapsed.insert(k);
+                }
+                self.lib_tree();
+            }
+            Some(Target::Open { sid, node, title }) => self.lib_open(Page::List { sid, node, title }, true),
+            Some(Target::Search { sid, title }) => self.lib_open(Page::Search { sid, title }, true),
+            Some(Target::Recent { sid, title, query }) => self.lib_search_again(sid, title, query),
+            Some(Target::Settings(section)) => {
+                self.lib_open(Page::Settings, true);
+                self.lib.view.form_scroll = section.and_then(|p| lw::heading_scroll(&self.skin, &self.lib.view, p)).unwrap_or(0);
+            }
+            None => {}
+        }
     }
 
     pub fn lib_drag(&mut self, _x: i32, y: i32) {
@@ -731,7 +745,7 @@ impl App {
     }
 
     /// Double-click or Enter: open a folder, or play from that track.
-    fn lib_activate(&mut self, i: usize) {
+    pub(crate) fn lib_activate(&mut self, i: usize) {
         let Some(item) = self.lib.items.get(i).cloned() else { return };
         if item.kind == museum::KIND {
             return self.skin_fetch(Some(item));
@@ -809,12 +823,17 @@ impl App {
     /// Right-click on a track: select it (unless it's in the selection)
     /// and offer Play / Add to playlist.
     pub fn lib_row_menu(&mut self) -> Option<Vec<gamp_ui::menu::Item>> {
-        use gamp_ui::menu::Item as M;
         let (x, y) = self.win(Kind::Library)?.cursor;
         let Some(Hot::Row(i)) = self.lib_hot(x, y) else { return None };
+        self.lib_menu_for(i)
+    }
+
+    pub(crate) fn lib_menu_for(&mut self, i: usize) -> Option<Vec<gamp_ui::menu::Item>> {
+        use gamp_ui::menu::Item as M;
         if !self.lib.view.table.selected.contains(&i) {
             self.lib.view.table.selected = BTreeSet::from([i]);
             self.lib.anchor = Some(i);
+            self.lib.cursor = i;
             self.mark(Kind::Library);
         }
         let sel = self.lib_selected();
@@ -914,6 +933,7 @@ impl App {
 
     pub fn lib_focus(&mut self, id: Option<String>) {
         self.lib.focus = id.clone();
+        self.lib.view.focus = None;
         self.lib.view.search.focused = id.as_deref() == Some("search");
         for (k, f) in self.lib.fields.iter_mut() {
             f.focused = id.as_deref() == Some(k.as_str());
@@ -935,6 +955,9 @@ impl App {
     /// A key in the library window; true if it was used for typing.
     pub fn lib_key(&mut self, key: &winit::keyboard::Key, text: Option<&str>) -> bool {
         use winit::keyboard::{Key, NamedKey};
+        if self.lib_nav(key) {
+            return true;
+        }
         let cmd = self.modifiers.control_key() || self.modifiers.super_key();
         if self.lib.focus.is_none() {
             // Arrows and Enter in the table.
@@ -955,25 +978,6 @@ impl App {
                     self.lib_open(prev, false);
                     return true;
                 }
-                Key::Named(d @ (NamedKey::ArrowDown | NamedKey::ArrowUp)) => {
-                    let n = self.lib.items.len();
-                    if n == 0 {
-                        return true;
-                    }
-                    let at = self.lib.anchor.map_or(if *d == NamedKey::ArrowDown { 0 } else { n as isize - 1 }, |a| a as isize + if *d == NamedKey::ArrowDown { 1 } else { -1 });
-                    let i = at.clamp(0, n as isize - 1) as usize;
-                    self.lib.view.table.selected = BTreeSet::from([i]);
-                    self.lib.anchor = Some(i);
-                    let rows = self.lib.view.visible_rows();
-                    let t = &mut self.lib.view.table;
-                    if i < t.top {
-                        t.top = i;
-                    } else if i >= t.top + rows {
-                        t.top = i + 1 - rows;
-                    }
-                    self.mark(Kind::Library);
-                    return true;
-                }
                 Key::Character(c) if cmd && c.as_str() == "a" => {
                     self.lib.view.table.selected = (0..self.lib.items.len()).collect();
                     self.mark(Kind::Library);
@@ -988,18 +992,6 @@ impl App {
                 self.lib_submit(&focus);
             }
             Key::Named(NamedKey::Escape) => self.lib_focus(None),
-            Key::Named(NamedKey::Tab) => {
-                // Next field in the form.
-                // Those this kind of server has: what's typed must be seen.
-                let shown = self.lib.view.form.iter().flatten().flat_map(|w| match w {
-                    W::Row(r) => r.iter().collect::<Vec<_>>(),
-                    w => vec![w],
-                });
-                let order: Vec<String> = shown.filter_map(|w| if let W::Field(id, _) = w { id.starts_with("srv_").then(|| id.clone()) } else { None }).collect();
-                if let Some(i) = order.iter().position(|o| *o == focus) {
-                    self.lib_focus(Some(order[(i + 1) % order.len()].clone()));
-                }
-            }
             Key::Named(NamedKey::Backspace) => {
                 if let Some(f) = self.focused_field() {
                     f.backspace();

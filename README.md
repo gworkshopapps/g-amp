@@ -90,6 +90,10 @@ Gamp again, or click **Open Anyway** in System Settings › Privacy & Security.
 | L, Shift+L, J | Play a file, play a folder, jump to a track |
 | Alt+E, Alt+G, Alt+L, Alt+K | Playlist, equalizer, Media Library, G-Drop |
 | Alt+W, Alt+S, Alt+3 | Gather windows, Skin Museum, file info |
+| Alt+F | Main menu: arrows, Enter, Esc, or a letter |
+| Shift+F10, or the Menu key | What a right-click opens |
+| Tab, Shift+Tab | In the Media Library and Settings: list, search, buttons. Arrows move, Enter or Space presses |
+| Ctrl+Tab | The next of Gamp's windows (Control on a Mac too) |
 | F | Add what's playing to Favorites |
 | Ctrl+A, Ctrl+D, Ctrl+T | Always on top, double size, time left |
 | Ctrl+=, Ctrl+-, Ctrl+0 | Bigger, smaller, normal size |

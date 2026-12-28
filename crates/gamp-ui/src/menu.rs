@@ -85,6 +85,11 @@ impl Item {
     }
 }
 
+/// An item's label as shown, in the language in use.
+pub fn label(item: &Item) -> &str {
+    item.label()
+}
+
 /// The size a menu needs.
 pub fn size(items: &[Item]) -> (u32, u32) {
     let label_w = items.iter().map(|i| font::measure(i.label(), PX, false)).max().unwrap_or(0);

@@ -17,6 +17,7 @@ mod eqf;
 mod info;
 mod jump;
 mod remote;
+mod kbd;
 mod keys;
 mod layout;
 mod library;
@@ -167,7 +168,7 @@ impl ApplicationHandler<UserEvent> for Shell {
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
                 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                 app.bare_key = Some(event.key_without_modifiers());
-                app.key(k, &event.logical_key, event.text.as_deref());
+                app.key_in(k, &event.logical_key, event.text.as_deref(), Some(el));
             }
             WindowEvent::Ime(e) => app.ime(k, e),
             WindowEvent::DroppedFile(path) => app.dropped(k, path),

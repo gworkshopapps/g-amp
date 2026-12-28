@@ -4,6 +4,8 @@ What changed in each Gamp release. Downloads are on the Releases page.
 
 ## Unreleased
 
+- Menus, the Media Library and Settings work by keyboard alone. Alt+F (⌥F on a Mac) opens the main menu, Shift+F10 what a right-click opens; arrows, Enter, Esc and letters do the rest. In the library, Tab goes through the list on the left, the search box, the headers, the songs and the buttons. Ctrl+Tab goes to the next window. Page Up, Page Down, Home and End work in the library and the playlist, and Shift with the arrows selects several songs in the library.
+- Settings › Keyboard shortcuts: Clear did nothing. It takes the key away now.
 - SoundCloud blocks apps like Gamp at times (it did in December 2026): links, search and saved SoundCloud songs then don't work. Gamp now says so, instead of asking for an update that wouldn't help. They work again by themselves when SoundCloud stops.
 
 ## 0.3.57 (2026-12-28)

@@ -50,11 +50,11 @@ pub enum Kind {
 }
 
 pub(crate) struct MenuLevel {
-    items: Vec<Item>,
-    hover: Option<usize>,
-    win: Win,
+    pub(crate) items: Vec<Item>,
+    pub(crate) hover: Option<usize>,
+    pub(crate) win: Win,
     /// The sub-menu open from this level, by item.
-    child_of: Option<usize>,
+    pub(crate) child_of: Option<usize>,
 }
 
 pub(crate) struct Drag {
@@ -123,6 +123,8 @@ pub struct App {
     pub pl: plw::View,
     pub wins: HashMap<Kind, Win>,
     pub(crate) menus: Vec<MenuLevel>,
+    /// A menu went by key: where the pointer rests (None inside: not known yet), until it moves.
+    pub(crate) menu_still: Option<Option<(f64, f64)>>,
     /// How big Gamp is drawn: 1.0 (Winamp's own size) to 3.0.
     pub size: f64,
     /// Stop when the playing track ends (Ctrl+V).
@@ -309,6 +311,7 @@ impl App {
             pl,
             wins,
             menus: Vec::new(),
+            menu_still: None,
             size: 1.0,
             stop_after: false,
             lang: None,
@@ -1866,7 +1869,7 @@ impl App {
             Kind::Eq if self.eq.pressed.is_some() => self.eq_drag(cx, cy),
             Kind::Playlist => self.pl_move(cx, cy),
             Kind::Library => self.lib_drag(cx, cy),
-            Kind::Menu(i) => self.menu_hover(i, cx, cy, el),
+            Kind::Menu(i) if !self.menu_rests(i) => self.menu_hover(i, cx, cy, el),
             _ => {}
         }
     }
@@ -2347,13 +2350,17 @@ impl App {
     fn pl_row_menu(&mut self) -> Option<Vec<Item>> {
         let (x, y) = self.win(Kind::Playlist)?.cursor;
         let Some(plw::Control::Track(i)) = plw::hit(&self.pl, x, y) else { return None };
+        Some(self.pl_menu_for(i))
+    }
+
+    pub(crate) fn pl_menu_for(&mut self, i: usize) -> Vec<Item> {
         if !self.pl.selected.contains(&i) {
             self.pl.selected = BTreeSet::from([i]);
             self.mark(Kind::Playlist);
         }
         let mut items = vec![Item::action("pl:fav", "Add to Favorites"), Item::action("pl:remove", "Remove"), Item::Separator];
         items.extend(self.main_menu());
-        Some(items)
+        items
     }
 
     /// These playlist rows into Favorites, playing from where they play now.
@@ -2863,8 +2870,9 @@ impl App {
         }
     }
 
-    fn open_menu(&mut self, items: Vec<Item>, at: (i32, i32), el: Option<&ActiveEventLoop>) {
+    pub(crate) fn open_menu(&mut self, items: Vec<Item>, at: (i32, i32), el: Option<&ActiveEventLoop>) {
         self.close_menus();
+        self.menu_still = None;
         self.push_menu(items, at, el);
     }
 
@@ -2923,8 +2931,23 @@ impl App {
         m.win.dirty = true;
         // Hovering a sub-menu opens it beside the item.
         self.menus.truncate(level + 1);
-        let m = &self.menus[level];
         if let Some(i) = hover {
+            self.menu_sub(level, i, el);
+        }
+    }
+
+    /// The keys go to this menu's window (Linux: to the window behind it, as ever).
+    pub(crate) fn menu_focus(&self, level: usize) {
+        if let Some(w) = self.menus.get(level).and_then(|m| m.win.window.as_ref()).filter(|_| !MENUS_UNFOCUSED) {
+            w.focus_window();
+        }
+    }
+
+    /// Opens the sub-menu at item `i` beside it.
+    pub(crate) fn menu_sub(&mut self, level: usize, i: usize, el: Option<&ActiveEventLoop>) {
+        let m = &self.menus[level];
+        let width = m.win.frame.layout_size().0 as i32;
+        {
             if let Item::Submenu { items, .. } = &m.items[i] {
                 let scale = m.win.scale() * self.size;
                 let at = (m.win.pos.0 + ((width - 3) as f64 * scale) as i32, m.win.pos.1 + (menu::item_top(&m.items, i) as f64 * scale) as i32 - (3.0 * scale) as i32);
@@ -3201,6 +3224,10 @@ impl App {
                 }
                 Key::Named(NamedKey::ArrowUp) if !ctrl => return self.pl_cursor(-1),
                 Key::Named(NamedKey::ArrowDown) if !ctrl => return self.pl_cursor(1),
+                Key::Named(NamedKey::PageUp) => return self.pl_cursor(-(self.pl.visible_rows() as isize)),
+                Key::Named(NamedKey::PageDown) => return self.pl_cursor(self.pl.visible_rows() as isize),
+                Key::Named(NamedKey::Home) => return self.pl_cursor(isize::MIN / 2),
+                Key::Named(NamedKey::End) => return self.pl_cursor(isize::MAX / 2),
                 Key::Named(NamedKey::Delete | NamedKey::Backspace) => {
                     self.remove_selected();
                     return self.mark_all();
@@ -3237,7 +3264,7 @@ impl App {
     }
 
     /// The field being typed in, in window `k`.
-    fn typing_in(&mut self, k: Kind) -> Option<&mut gamp_ui::library_window::Field> {
+    pub(crate) fn typing_in(&mut self, k: Kind) -> Option<&mut gamp_ui::library_window::Field> {
         match k {
             Kind::Library => match self.lib.focus.as_deref()? {
                 "search" => Some(&mut self.lib.view.search),
@@ -4393,9 +4420,9 @@ mod tests {
         app.lib_open(crate::library::Page::Settings, true);
         app.lib_focus(Some("srv_url".into()));
         let mut seen = vec![];
-        for _ in 0..12 {
+        for _ in 0..200 {
             app.lib_key(&Key::Named(NamedKey::Tab), None);
-            seen.push(app.lib.focus.clone().unwrap());
+            seen.extend(app.lib.focus.clone());
         }
         let form = format!("{:?}", app.lib.view.form);
         assert!(seen.iter().all(|id| form.contains(&format!("Field({id:?}"))), "{seen:?}");

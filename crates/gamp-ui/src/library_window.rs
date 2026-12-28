@@ -162,6 +162,8 @@ pub struct View {
     pub buttons: Vec<(String, String)>,
     pub status: String,
     pub pressed: Option<Hot>,
+    /// What Tab went to (fields show it themselves).
+    pub focus: Option<Hot>,
 }
 
 impl View {
@@ -549,6 +551,19 @@ fn row_line(frame: &mut Frame, skin: &Skin, at: (i32, i32, i32), items: &[W], pr
 // ---- the window ------------------------------------------------------------------
 
 pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
+    let hots = draw_all(frame, skin, v);
+    // Round what the keys are at.
+    if let Some((_, r)) = hots.iter().find(|(h, _)| v.focused && Some(h) == v.focus.as_ref()) {
+        let c = argb(skin.playlist.current);
+        frame.fill(r.0, r.1, r.2, 1, c);
+        frame.fill(r.0, r.1 + r.3 - 1, r.2, 1, c);
+        frame.fill(r.0, r.1, 1, r.3, c);
+        frame.fill(r.0 + r.2 - 1, r.1, 1, r.3, c);
+    }
+    hots
+}
+
+fn draw_all(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
     let (w, h) = v.size();
     frame.resize(w, h);
     let (w, h) = (w as i32, h as i32);
@@ -710,6 +725,15 @@ fn form_layout(skin: &Skin, v: &View) -> Option<(R, i32, Vec<(String, i32)>)> {
     let mut marks = Vec::new();
     let total = form_marked(&mut scratch, skin, area, items, 0, &None, &mut Vec::new(), &mut marks);
     Some((area, total, marks))
+}
+
+/// Where a form's control is, unscrolled: its top, its height, and the panel's height.
+pub fn form_place(skin: &Skin, v: &View, id: &str) -> Option<(i32, i32, i32)> {
+    let (area, _, _) = form_layout(skin, v)?;
+    let mut hots = Vec::new();
+    // (As if the panel had room for all of it: only what's in view is listed.)
+    form(&mut Frame::new(1, 1), skin, (area.0, area.1, area.2, i32::MAX / 2), v.form.as_ref()?, 0, &None, &mut hots);
+    hots.iter().find(|(h, _)| *h == Hot::Form(id.to_owned())).map(|(_, r)| (r.1 - area.1, r.3, area.3))
 }
 
 /// The farthest a settings form can scroll (0 when it all fits).
