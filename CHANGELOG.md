@@ -2,6 +2,10 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- Mac: Gamp's icon is as big as the other apps' in the Dock (it was a little bigger).
+
 ## 0.3.56 (2026-12-26)
 
 - Crossfade on Next and Previous too, if you like (Options › Crossfade › Also on Next and Previous): the song you hear plays on until the next one is ready, then one fades into the other. Not for radio, podcasts and audiobooks.
