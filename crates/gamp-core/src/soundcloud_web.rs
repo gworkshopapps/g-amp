@@ -26,10 +26,22 @@ pub fn is_link(q: &str) -> bool {
     (q.starts_with("http://") || q.starts_with("https://")) && (q.contains("soundcloud.com/") || q.contains("snd.sc/"))
 }
 
+pub const BLOCKED: &str = "SoundCloud is blocking apps like Gamp right now. Links, search and saved SoundCloud songs don't work until that changes.";
+
+/// SoundCloud answered with its bot check instead of the page. Gamp doesn't
+/// try to get past it; the next request simply asks again.
+fn blocked(headers: &axum::http::HeaderMap) -> bool {
+    headers.contains_key("x-amzn-waf-action")
+}
+
 /// The web player's public client id, read from its scripts.
 async fn find_client_id() -> Result<String, ApiError> {
     let fail = |e: String| err(StatusCode::BAD_GATEWAY, format!("Can't reach SoundCloud: {e}"));
-    let page = client().get("https://soundcloud.com/").header("User-Agent", UA).send().await.map_err(|e| fail(e.to_string()))?.text().await.map_err(|e| fail(e.to_string()))?;
+    let res = client().get("https://soundcloud.com/").header("User-Agent", UA).send().await.map_err(|e| fail(e.to_string()))?;
+    if blocked(res.headers()) {
+        return Err(err(StatusCode::BAD_GATEWAY, BLOCKED));
+    }
+    let page = res.text().await.map_err(|e| fail(e.to_string()))?;
     let mut scripts: Vec<String> = page
         .split("<script")
         .filter_map(|tag| {
@@ -83,6 +95,9 @@ async fn get(url: &str) -> Result<Value, ApiError> {
         let sep = if url.contains('?') { '&' } else { '?' };
         let full = if url.starts_with("http") { format!("{url}{sep}client_id={id}") } else { format!("{API}{url}{sep}client_id={id}") };
         let res = client().get(&full).header("User-Agent", UA).send().await.map_err(|e| err(StatusCode::BAD_GATEWAY, format!("SoundCloud: {e}")))?;
+        if blocked(res.headers()) {
+            return Err(err(StatusCode::BAD_GATEWAY, BLOCKED));
+        }
         match res.status() {
             s if s.is_success() => return res.json().await.map_err(|e| err(StatusCode::BAD_GATEWAY, format!("SoundCloud: {e}"))),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if attempt == 0 => continue,
@@ -260,6 +275,14 @@ pub async fn stream_url(id: &str) -> Result<(String, bool, &'static str), ApiErr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn knows_the_bot_check() {
+        let mut h = axum::http::HeaderMap::new();
+        assert!(!super::blocked(&h));
+        h.insert("x-amzn-waf-action", "challenge".parse().unwrap());
+        assert!(super::blocked(&h));
+    }
+
     #[test]
     fn spots_protected_tracks() {
         let t = |p: &[&str]| serde_json::json!({ "media": { "transcodings": p.iter().map(|p| serde_json::json!({ "format": { "protocol": p } })).collect::<Vec<_>>() } });

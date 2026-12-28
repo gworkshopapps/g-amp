@@ -8,7 +8,7 @@ folders and network drives, your NAS and media servers, Dropbox, Google Drive an
 radio, podcasts, the Internet Archive, Audius, SoundCloud and Spotify. The
 equalizer, skins and the G-Drop visualizer work on every source.
 
-<p align="center"><img src="assets/screenshot.png" width="825" alt="Gamp's player, equalizer and playlist, with the Media Library showing a SoundCloud search sorted by plays"></p>
+<p align="center"><img src="assets/screenshot.png" width="825" alt="Gamp's player, equalizer and playlist, with the Media Library showing internet radio stations"></p>
 
 <p align="center"><img src="assets/screenshot-classified.png" width="410" alt="Gamp wearing Winamp5 Classified from the Winamp Skin Museum, with the Media Library listing the museum's most popular skins"> <img src="assets/screenshot-skins.png" width="410" alt="Gamp wearing the Vaporwave skin from the Winamp Skin Museum"></p>
 <p align="center"><em>Winamp5 Classified and Vaporwave: two of about 100,000 classic skins in the built-in Skin Museum.</em></p>
@@ -48,7 +48,7 @@ playlists, CUE sheets, `.wsz` skins, and `.eqf` and `.q1` equalizer presets.
 | **Internet Archive** | Nothing. The Live Music Archive, 78 RPM records, netlabels, old-time radio, and search. |
 | **Audius** | Nothing. Free, full-length music from independent artists: trending and search. |
 | **Spotify** | A Premium account. Click Connect and sign in: Liked Songs, playlists and search show up. |
-| **SoundCloud** | Nothing. Search, or paste any track, playlist or artist link. For your likes and playlists, add your profile's address (they need to be public). Tracks show when they were posted, plays and likes; click a header to sort, and right-click a track for **Latest from** its artist. |
+| **SoundCloud** | Nothing. Search, or paste any track, playlist or artist link. For your likes and playlists, add your profile's address (they need to be public). Tracks show when they were posted, plays and likes; click a header to sort, and right-click a track for **Latest from** its artist. SoundCloud blocks apps like Gamp at times; links, search and saved songs then don't work until it stops. |
 
 Every server address works at home or over the internet, so a NAS can be
 played from anywhere it can be reached. Self-signed certificates (common on

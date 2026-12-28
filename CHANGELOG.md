@@ -2,6 +2,10 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- SoundCloud blocks apps like Gamp at times (it did in December 2026): links, search and saved SoundCloud songs then don't work. Gamp now says so, instead of asking for an update that wouldn't help. They work again by themselves when SoundCloud stops.
+
 ## 0.3.57 (2026-12-28)
 
 - Mac: Gamp's icon is as big as the other apps' in the Dock (it was a little bigger).
