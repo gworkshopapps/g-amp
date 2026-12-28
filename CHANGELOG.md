@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.57 (2026-12-28)
 
 - Mac: Gamp's icon is as big as the other apps' in the Dock (it was a little bigger).
 
