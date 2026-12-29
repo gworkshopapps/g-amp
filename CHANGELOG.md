@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.58 (2026-12-28)
 
 - Menus, the Media Library and Settings work by keyboard alone. Alt+F (⌥F on a Mac) opens the main menu, Shift+F10 what a right-click opens; arrows, Enter, Esc and letters do the rest. In the library, Tab goes through the list on the left, the search box, the headers, the songs and the buttons. Ctrl+Tab goes to the next window. Page Up, Page Down, Home and End work in the library and the playlist, and Shift with the arrows selects several songs in the library.
 - Settings › Keyboard shortcuts: Clear did nothing. It takes the key away now.

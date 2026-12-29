@@ -621,6 +621,7 @@ impl App {
             return;
         };
         self.lib.view.focus = None;
+        self.lib.view.keys = false;
         match &h {
             Hot::Resize => {
                 if let Some(w) = self.win(Kind::Library) {

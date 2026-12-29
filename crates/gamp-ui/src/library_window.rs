@@ -162,8 +162,10 @@ pub struct View {
     pub buttons: Vec<(String, String)>,
     pub status: String,
     pub pressed: Option<Hot>,
-    /// What Tab went to (fields show it themselves).
+    /// What Tab went to (None: a field, or the table).
     pub focus: Option<Hot>,
+    /// Tab was used: a frame shows where the keys are.
+    pub keys: bool,
 }
 
 impl View {
@@ -552,15 +554,65 @@ fn row_line(frame: &mut Frame, skin: &Skin, at: (i32, i32, i32), items: &[W], pr
 
 pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
     let hots = draw_all(frame, skin, v);
-    // Round what the keys are at.
-    if let Some((_, r)) = hots.iter().find(|(h, _)| v.focused && Some(h) == v.focus.as_ref()) {
-        let c = argb(skin.playlist.current);
-        frame.fill(r.0, r.1, r.2, 1, c);
-        frame.fill(r.0, r.1 + r.3 - 1, r.2, 1, c);
-        frame.fill(r.0, r.1, 1, r.3, c);
-        frame.fill(r.0 + r.2 - 1, r.1, 1, r.3, c);
+    if let Some(r) = focus_rect(v, &hots) {
+        ring(frame, skin, r);
     }
     hots
+}
+
+/// What the keys are at, when Tab brought them there.
+fn focus_rect(v: &View, hots: &[(Hot, R)]) -> Option<R> {
+    if !v.focused || !v.keys {
+        return None;
+    }
+    let field = |items: &[W]| {
+        let flat = items.iter().flat_map(|w| if let W::Row(r) = w { r.as_slice() } else { std::slice::from_ref(w) });
+        flat.filter_map(|w| if let W::Field(id, f) = w { f.focused.then(|| Hot::Form(id.clone())) } else { None }).next()
+    };
+    let at = v.focus.clone().or(v.search.focused.then_some(Hot::Search)).or(v.form.as_deref().and_then(field));
+    match at {
+        Some(at) => hots.iter().find(|(h, _)| *h == at).map(|(_, r)| *r),
+        None => v.form.is_none().then(|| v.table_rect()).map(|t| (t.0, t.1 + ROW, t.2, t.3 - ROW)),
+    }
+}
+
+/// How well two colours can be told apart, 1 to 21 (WCAG's contrast).
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let l = |c: [u8; 3]| {
+        let f = |v: u8| if v <= 10 { v as f32 / 3294.6 } else { ((v as f32 / 255.0 + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]) + 0.05
+    };
+    let (a, b) = (l(a), l(b));
+    a.max(b) / a.min(b)
+}
+
+/// A frame just inside `r`, in the first of the skin's colours that shows
+/// there (some skins' text is the colour of their buttons), or black or white.
+fn ring(frame: &mut Frame, skin: &Skin, r: R) {
+    // What it is drawn on: along the frame, and just inside.
+    let mut under: Vec<[u8; 3]> = Vec::new();
+    for d in [0, 1] {
+        for k in 0..12 {
+            let (x, y) = (r.0 + d + (r.2 - 1 - 2 * d) * k / 11, r.1 + d + (r.3 - 1 - 2 * d) * k / 11);
+            under.extend([(x, r.1 + d), (x, r.1 + r.3 - 1 - d), (r.0 + d, y), (r.0 + r.2 - 1 - d, y)].map(|(x, y)| {
+                let p = frame.get(x, y);
+                [(p >> 16) as u8, (p >> 8) as u8, p as u8]
+            }));
+        }
+    }
+    // (Along three quarters of it: a letter or an edge under it doesn't count.)
+    let shows = |c: [u8; 3]| {
+        let mut all: Vec<f32> = under.iter().map(|u| contrast(c, *u)).collect();
+        all.sort_by(f32::total_cmp);
+        all[all.len() / 4]
+    };
+    let st = &skin.playlist;
+    let own = [st.current, st.normal].into_iter().find(|c| shows(*c) >= 3.0);
+    let c = argb(own.unwrap_or(if shows([255; 3]) >= shows([0; 3]) { [255; 3] } else { [0; 3] }));
+    frame.fill(r.0, r.1, r.2, 1, c);
+    frame.fill(r.0, r.1 + r.3 - 1, r.2, 1, c);
+    frame.fill(r.0, r.1, 1, r.3, c);
+    frame.fill(r.0 + r.2 - 1, r.1, 1, r.3, c);
 }
 
 fn draw_all(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
@@ -784,6 +836,54 @@ mod tests {
         assert_eq!(below, 0, "panel colour leaked under the panel");
         v.form = Some(vec![W::Heading("Short".into())]);
         assert_eq!(max_form_scroll(&skin, &v), 0);
+    }
+
+    /// Wherever Tab goes, a frame shows it, in light, dark and one-colour skins.
+    #[test]
+    fn the_focus_shows_in_every_skin() {
+        let base = View { width: 560, height: 348, focused: true, keys: true, search_shown: true, back: true, buttons: vec![("play".into(), "Play".into())], ..Default::default() };
+        let mut list = base.clone();
+        list.tree = vec![TreeRow { label: "Audio".into(), selected: true, ..Default::default() }];
+        list.table.columns = vec![("Title".into(), 1.0)];
+        let mut set = base.clone();
+        set.form = Some(vec![W::Field("name".into(), Field { focused: true, ..Default::default() }), W::button("ok", "OK"), W::Check { id: "c".into(), label: "On".into(), checked: true }]);
+        let mut typing = list.clone();
+        typing.search.focused = true;
+        let at = |v: &View, h: Option<Hot>| View { focus: h, ..v.clone() };
+        let views = [
+            at(&list, None),
+            typing,
+            at(&list, Some(Hot::Tree(0))),
+            at(&list, Some(Hot::Back)),
+            at(&list, Some(Hot::Header(0))),
+            at(&list, Some(Hot::Button("play".into()))),
+            at(&set, None),
+            at(&set, Some(Hot::Form("ok".into()))),
+            at(&set, Some(Hot::Form("c".into()))),
+        ];
+        let mut skins = vec![Skin::default_skin(), Skin::modern_skin()];
+        for (text, bg, face) in [([255; 3], [255; 3], [255; 3]), ([0; 3], [0; 3], [0; 3]), ([212, 208, 200], [10, 36, 106], [212, 208, 200]), ([128; 3], [128; 3], [128; 3]), ([255, 0, 0], [255, 255, 0], [255, 0, 0])] {
+            let mut s = Skin::default_skin();
+            (s.playlist.current, s.playlist.normal, s.playlist.normal_bg, s.playlist.selected_bg) = (text, text, bg, bg);
+            (s.widgets.face, s.widgets.light, s.widgets.dark) = (face, face, face);
+            skins.push(s);
+        }
+        for (n, skin) in skins.iter().enumerate() {
+            for v in &views {
+                let (mut with, mut without) = (Frame::new(1, 1), Frame::new(1, 1));
+                let hots = draw(&mut with, skin, v);
+                draw(&mut without, skin, &View { keys: false, ..v.clone() });
+                let r = focus_rect(v, &hots).expect("somewhere");
+                let rgb = |f: &Frame, x, y| { let p = f.get(x, y); [(p >> 16) as u8, (p >> 8) as u8, p as u8] };
+                // All the way round: the frame stands out from what is just inside it, and is new.
+                let (x1, y1) = (r.0 + r.2 - 1, r.1 + r.3 - 1);
+                let across = (r.0 + 1..x1).flat_map(|x| [((x, r.1), (x, r.1 + 1)), ((x, y1), (x, y1 - 1))]);
+                let down = (r.1 + 1..y1).flat_map(|y| [((r.0, y), (r.0 + 1, y)), ((x1, y), (x1 - 1, y))]);
+                let round: Vec<_> = across.chain(down).collect();
+                let seen = round.iter().filter(|(p, inside)| contrast(rgb(&with, p.0, p.1), rgb(&with, inside.0, inside.1)) >= 2.9 && rgb(&with, p.0, p.1) != rgb(&without, p.0, p.1)).count();
+                assert!(seen * 3 > round.len() * 2, "skin {n}, {:?}: {seen} of {}", v.focus, round.len());
+            }
+        }
     }
 
     #[test]

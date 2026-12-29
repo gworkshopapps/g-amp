@@ -216,6 +216,7 @@ impl App {
     }
 
     fn lib_tab(&mut self, d: isize) {
+        self.lib.view.keys = true;
         let stops = self.lib_stops();
         let at = self.lib_at();
         let same = |a: &Option<Hot>, b: &Option<Hot>| match (a, b) {
@@ -514,6 +515,24 @@ mod tests {
         // Its last row is Settings.
         named(&mut app, Kind::Library, &[End, Enter]);
         assert_eq!(app.lib.page, Page::Settings);
+    }
+
+    /// Option+F is ƒ on a Mac, and Alt types letters in some layouts: in a field they type.
+    #[test]
+    fn alt_types_in_a_field() {
+        let mut app = app();
+        let page = Page::List { sid: "local".into(), node: "audio".into(), title: "Audio".into() };
+        app.lib_open(page, true);
+        app.modifiers = ModifiersState::ALT;
+        app.lib_focus(Some("search".into()));
+        app.bare_key = Some(Key::Character("f".into()));
+        app.key_in(Kind::Library, &Key::Character("ƒ".into()), Some("ƒ"), None);
+        assert_eq!((app.lib.view.search.value.as_str(), app.menus.len()), ("ƒ", 0));
+        // Anywhere else it's the menu.
+        app.lib_focus(None);
+        app.bare_key = Some(Key::Character("f".into()));
+        app.key_in(Kind::Library, &Key::Character("ƒ".into()), Some("ƒ"), None);
+        assert_eq!((app.lib.view.search.value.as_str(), app.menus.len()), ("ƒ", 1));
     }
 
     /// Every control in Settings, by Tab, in view when it has the keys.
