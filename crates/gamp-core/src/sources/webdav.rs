@@ -30,13 +30,17 @@ struct Entry {
     size: Option<u64>,
 }
 
-fn parse_multistatus(xml: &str, origin: &str) -> Result<Vec<Entry>, String> {
+fn parse_multistatus(xml: &str) -> Result<Vec<Entry>, String> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for r in doc.descendants().filter(|n| n.tag_name().name() == "response") {
         let Some(href) = r.descendants().find(|n| n.tag_name().name() == "href").and_then(|n| n.text()) else { continue };
-        // Some servers give the full URL, most the path.
-        let href = href.trim().strip_prefix(origin).unwrap_or(href.trim()).to_owned();
+        // Some servers give the full URL, most the path. Behind a proxy the URL can
+        // name another host: only its path counts, and what is asked is the typed one.
+        let href = match url::Url::parse(href.trim()) {
+            Ok(u) if u.has_host() => u[url::Position::BeforePath..url::Position::AfterQuery].to_owned(),
+            _ => href.trim().to_owned(),
+        };
         let dir = r.descendants().any(|n| n.tag_name().name() == "collection");
         let size = r.descendants().find(|n| n.tag_name().name() == "getcontentlength").and_then(|n| n.text()).and_then(|t| t.trim().parse().ok());
         let raw_name = href.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_owned();
@@ -65,8 +69,8 @@ async fn list(acc: &Account, path: &str) -> Result<Vec<Entry>, ApiError> {
         405 => return Err(bad_gateway("That address isn't a WebDAV folder. For Nextcloud use https://your.cloud/remote.php/dav/files/USERNAME")),
         s => return Err(bad_gateway(format!("{} answered {s}", acc.name))),
     }
-    let xml = res.text().await.map_err(|e| unreachable(&acc.name, e))?;
-    let mut entries = parse_multistatus(&xml, &origin).map_err(|e| bad_gateway(format!("{}: unreadable folder listing ({e})", acc.name)))?;
+    let xml = crate::http::text(res).await.map_err(|e| bad_gateway(format!("{}: {e}", acc.name)))?;
+    let mut entries = parse_multistatus(&xml).map_err(|e| bad_gateway(format!("{}: unreadable folder listing ({e})", acc.name)))?;
     // The folder itself comes back first.
     let me = path.trim_end_matches('/');
     entries.retain(|e| {
@@ -127,10 +131,10 @@ mod tests {
         let xml = r#"<?xml version="1.0"?>
 <d:multistatus xmlns:d="DAV:">
  <d:response><d:href>/music/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
- <d:response><d:href>http://nas:5005/music/Blue%20Album/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+ <d:response><d:href>https://cloud.example.com/music/Blue%20Album/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
  <d:response><d:href>/music/Say%20It.mp3</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4000000</d:getcontentlength></d:prop></d:propstat></d:response>
 </d:multistatus>"#;
-        let e = parse_multistatus(xml, "http://nas:5005").unwrap();
+        let e = parse_multistatus(xml).unwrap();
         assert_eq!(e.len(), 3);
         assert_eq!(e[1].href, "/music/Blue%20Album/");
         assert_eq!(e[1].name, "Blue Album");

@@ -51,6 +51,11 @@ jobs:
         with:
           # The Windows installer's template (apps/gamp/packaging/nsis) is this version's.
           tool: cargo-packager@0.11.8
+      # Built as another version than its tag says, it would offer itself as an update for ever.
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: cargo build --release --locked -p gamp --target ${{ matrix.target }}
       # The AppImage tool refuses a launcher only its owner can run (0744,
       # as the packager marks its download): fetch it first, marked for all.

@@ -380,12 +380,33 @@ impl GDrop {
         }
     }
 
+    /// Open for days, an f32 clock grows too coarse for a frame's step, and stops.
+    /// It goes back by whole turns (of 0.01 too), so what swings by it swings on.
+    fn wind_back(&mut self) {
+        const TURNS: f32 = std::f32::consts::TAU * 1000.0;
+        if self.time > TURNS {
+            self.time -= TURNS;
+            self.changed_at -= TURNS;
+            self.listener.last_beat -= TURNS;
+            self.listener.last_hit.iter_mut().for_each(|t| *t -= TURNS);
+            if let Some((_, start)) = &mut self.previous {
+                *start -= TURNS;
+            }
+        }
+        for clock in [&mut self.listener.drive, &mut self.listener.flow] {
+            if *clock > TURNS {
+                *clock -= TURNS;
+            }
+        }
+    }
+
     /// One frame from the latest samples (`wave`, mono) and spectrum
     /// (magnitudes up to half of `rate`). `dt` is seconds since the last.
     pub fn render(&mut self, wave: &[f32], spectrum: &[f32], rate: u32, dt: f32) -> &[u32] {
         let dt = dt.clamp(0.0, 0.2);
         self.time += dt;
         self.frame += 1;
+        self.wind_back();
         let (rel, att, beat, vol) = self.listener.hear(spectrum, rate, self.time, dt);
         let snare = self.listener.follow(rel, beat, self.time, dt);
         let [kick, snap, hat] = self.listener.env;
@@ -942,5 +963,20 @@ mod tests {
         }
         g.resize(128, 96);
         assert_eq!(g.out.len(), 128 * 96);
+    }
+
+    /// Left open for days, presets still change and the clock stays fine enough for a frame's step.
+    #[test]
+    fn the_clock_never_grows_coarse() {
+        let mut g = GDrop::new(16, 12);
+        (g.time, g.changed_at, g.listener.drive) = (6280.0, 6270.0, 6283.0);
+        let (mut changes, mut before) = (0, g.current);
+        for _ in 0..60 * 60 {
+            g.render(&[0.0; 512], &[0.0; 512], 48000, 1.0 / 60.0);
+            changes += u32::from(g.current != before);
+            before = g.current;
+        }
+        assert!((g.time - (6340.0 - std::f32::consts::TAU * 1000.0)).abs() < 0.1, "{}", g.time);
+        assert_eq!(changes, 1, "once in a minute without a beat");
     }
 }

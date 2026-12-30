@@ -193,6 +193,22 @@ impl Backend {
         });
     }
 
+    /// They said a NAS's name is its QuickConnect ID.
+    pub fn is_quickconnect(&self, id: String) {
+        let tx = self.tx.clone();
+        let proxy = self.proxy.clone();
+        self.rt.spawn(async move {
+            let _ = tx.send(Reply::Message(match gamp_core::sources::synology::is_quickconnect(&id).await {
+                Ok(()) => "Connected".into(),
+                Err(e) => e.1,
+            }));
+            let _ = tx.send(Reply::Sources(catalog::sources().await));
+            if let Some(p) = proxy {
+                let _ = p.send_event(UserEvent::Wake);
+            }
+        });
+    }
+
     pub fn delete_account(&self, id: String) {
         let tx = self.tx.clone();
         let proxy = self.proxy.clone();
@@ -264,5 +280,41 @@ mod tests {
         let t = std::time::Instant::now();
         drop(b);
         assert!(t.elapsed().as_secs() < 1, "{:?}", t.elapsed());
+    }
+
+    /// Two folders added one after the other, before the first answer is back.
+    #[test]
+    fn two_folders_added_quickly_are_both_kept() {
+        use std::io::Read;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (seen, asked) = std::sync::mpsc::channel();
+        // Takes what is sent and never answers: the server is still at it.
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let (mut s, seen) = (s.unwrap(), seen.clone());
+                std::thread::spawn(move || {
+                    let (mut all, mut b) = (Vec::new(), [0; 4096]);
+                    while let Ok(n @ 1..) = s.read(&mut b) {
+                        all.extend_from_slice(&b[..n]);
+                        let t = String::from_utf8_lossy(&all).into_owned();
+                        if t.contains("folders") && t.ends_with('}') {
+                            let _ = seen.send(t.rsplit("\r\n").next().unwrap().to_owned());
+                        }
+                    }
+                });
+            }
+        });
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let b = super::Backend { rt: std::mem::ManuallyDrop::new(rt), port, tx, rx, proxy: None };
+        let mut app = crate::app::App::new(gamp_audio::OutputKind::Null, Some(b)).unwrap();
+        app.lib.config = serde_json::json!({ "folders": ["/old"] });
+        let wait = std::time::Duration::from_secs(10);
+        app.lib_add_folder("/A".into());
+        let one = asked.recv_timeout(wait).unwrap();
+        app.lib_add_folder("/B".into());
+        let two = asked.recv_timeout(wait).unwrap();
+        assert!(two.contains("/A") && two.contains("/B"), "sent first {one}, then {two}: the whole list each time, so /A is taken out again");
     }
 }

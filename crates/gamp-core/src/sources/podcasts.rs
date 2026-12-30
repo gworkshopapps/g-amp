@@ -16,7 +16,7 @@ async fn subscriptions() -> Vec<Item> {
 
 async fn get_json(url: &str) -> Result<Value, ApiError> {
     let res = client().get(url).send().await.map_err(|e| unreachable("the podcast directory", e))?;
-    res.json().await.map_err(|e| bad_gateway(format!("Podcast directory: {e}")))
+    crate::http::json(res).await.map_err(|e| bad_gateway(format!("Podcast directory: {e}")))
 }
 
 fn show(v: &Value) -> Option<Item> {
@@ -31,6 +31,10 @@ pub struct Feed {
 }
 
 pub fn parse_feed(xml: &str) -> Result<Feed, String> {
+    // Words of its own, repeated a million times, would fill the memory. No podcast needs them.
+    if xml.contains("<!ENTITY") {
+        return Err("it defines its own entities".into());
+    }
     let doc = roxmltree::Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).map_err(|e| e.to_string())?;
     let channel = doc.descendants().find(|n| n.tag_name().name() == "channel").ok_or("not an RSS feed")?;
     let text = |node: roxmltree::Node, name: &str| node.children().find(|c| c.tag_name().name() == name).and_then(|c| c.text()).unwrap_or("").trim().to_owned();
@@ -70,15 +74,8 @@ async fn feed(url: &str) -> Result<Feed, ApiError> {
     if !res.status().is_success() {
         return Err(bad_gateway(format!("The podcast's feed answered {}", res.status())));
     }
-    let mut res = res;
     let told = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
-    let mut bytes = Vec::new();
-    while let Some(b) = res.chunk().await.map_err(|e| unreachable("that podcast", e))? {
-        if bytes.len() + b.len() > MOST {
-            return Err(bad_gateway("That podcast's feed is too big to read"));
-        }
-        bytes.extend_from_slice(&b);
-    }
+    let bytes = crate::http::read_up_to(res, MOST).await.map_err(|e| bad_gateway(format!("That podcast's feed can't be read: {e}")))?;
     let xml = letters(&bytes, &told);
     parse_feed(&xml).map_err(|e| bad_gateway(format!("That isn't a podcast feed ({e})")))
 }
@@ -128,7 +125,8 @@ pub async fn action(action: &str, items: Vec<Item>) -> Result<String, ApiError> 
         "unsubscribe" => subs.retain(|f| !items.iter().any(|i| i.id == f.id)),
         _ => return Err(not_found("That action")),
     }
-    store::write_json(SUBSCRIPTIONS, &subs, false).await?;
+    // (A paid podcast's address has your key in it.)
+    store::write_json(SUBSCRIPTIONS, &subs, true).await?;
     Ok(if action == "subscribe" { format!("Subscribed to {n}") } else { format!("Unsubscribed from {n}") })
 }
 

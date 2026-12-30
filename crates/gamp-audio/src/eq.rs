@@ -81,7 +81,8 @@ impl Biquad {
 pub struct Equalizer {
     rate: f32,
     settings: EqSettings,
-    filters: Vec<Biquad>,
+    /// (Of a fixed size: they change on the sound card's thread.)
+    filters: [Biquad; BANDS.len()],
     preamp: f32,
     /// A gentle high-pass at 25 Hz.
     rumble: Biquad,
@@ -89,7 +90,7 @@ pub struct Equalizer {
 
 impl Equalizer {
     pub fn new(rate: u32, settings: EqSettings) -> Equalizer {
-        let mut eq = Equalizer { rate: rate as f32, settings, filters: Vec::new(), preamp: 1.0, rumble: Biquad::default() };
+        let mut eq = Equalizer { rate: rate as f32, settings, filters: Default::default(), preamp: 1.0, rumble: Biquad::default() };
         eq.rebuild();
         eq
     }
@@ -98,12 +99,17 @@ impl Equalizer {
         self.settings
     }
 
+    fn in_use(&self) -> bool {
+        self.settings.on && (self.settings.preamp != 0.0 || self.settings.bands.iter().any(|g| *g != 0.0))
+    }
+
     /// New settings; filter memory carries over so there is no click.
     pub fn set(&mut self, settings: EqSettings) {
         if settings == self.settings {
             return;
         }
-        let old = std::mem::take(&mut self.filters);
+        // (What they held when they were last in use is long gone.)
+        let old = if self.in_use() { self.filters } else { Default::default() };
         self.settings = settings;
         self.rebuild();
         for (new, old) in self.filters.iter_mut().zip(old) {
@@ -125,13 +131,10 @@ impl Equalizer {
         let s = self.settings;
         self.preamp = 10f32.powf(s.preamp.clamp(-12.0, 12.0) / 20.0);
         // About an octave wide, like Winamp's bands; bands near the top of
-        // a low sample rate are left out.
-        self.filters = BANDS
-            .iter()
-            .zip(s.bands)
-            .filter(|(f, _)| **f < self.rate * 0.45)
-            .map(|(f, g)| Biquad::peaking(*f, g.clamp(-12.0, 12.0), 1.2, self.rate))
-            .collect();
+        // a low sample rate do nothing.
+        self.filters = std::array::from_fn(|i| {
+            if BANDS[i] < self.rate * 0.45 { Biquad::peaking(BANDS[i], s.bands[i].clamp(-12.0, 12.0), 1.2, self.rate) } else { Biquad { b0: 1.0, ..Default::default() } }
+        });
     }
 
     /// Filters interleaved stereo in place.
@@ -142,11 +145,7 @@ impl Equalizer {
                 *s = self.rumble.run(ch, *s);
             }
         }
-        if !self.settings.on {
-            return;
-        }
-        let flat = self.settings.preamp == 0.0 && self.settings.bands.iter().all(|g| *g == 0.0);
-        if flat {
+        if !self.in_use() {
             return;
         }
         for frame in stereo.chunks_exact_mut(2) {

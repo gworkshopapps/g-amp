@@ -84,3 +84,6 @@ pub fn adopt_old_data(data: &std::path::Path) {
         log::warn!("couldn't bring over the old settings: {e}");
     }
 }
+
+#[cfg(test)]
+mod net_tests;

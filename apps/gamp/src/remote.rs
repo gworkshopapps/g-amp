@@ -308,7 +308,12 @@ pub fn cli(args: &[String]) -> Option<i32> {
             let items: Vec<String> = rest.iter().map(|s| if s.contains("://") { s.to_string() } else { std::path::absolute(s).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| s.to_string()) }).collect();
             json!({ "items": items })
         }
-        "skin" => json!({ "name": rest.join(" ") }),
+        "skin" => {
+            // A file's place is the shell's, a skin's name isn't one.
+            let name = rest.join(" ");
+            let file = std::path::absolute(&name).ok().filter(|p| p.is_file());
+            json!({ "name": file.map_or(name, |p| p.to_string_lossy().into_owned()) })
+        }
         _ => json!({}),
     };
     match call(cmd, a.clone(), false) {

@@ -22,7 +22,7 @@ fn fail(e: impl std::fmt::Display) -> ApiError {
 
 async fn query(q: String, vars: Value) -> Result<Value, ApiError> {
     let res = client().post(API).json(&json!({ "query": q, "variables": vars })).send().await.map_err(fail)?;
-    let v: Value = res.json().await.map_err(fail)?;
+    let v: Value = crate::http::json(res).await.map_err(fail)?;
     if let Some(e) = v["errors"][0]["message"].as_str() {
         return Err(fail(e));
     }
@@ -90,9 +90,10 @@ pub async fn fetch(i: &Item, dir: &Path) -> Result<PathBuf, ApiError> {
     if !res.status().is_success() {
         return Err(fail(res.status()));
     }
-    let bytes = res.bytes().await.map_err(fail)?;
+    let bytes = crate::http::read_up_to(res, 64 << 20).await.map_err(fail)?;
     tokio::fs::create_dir_all(to.parent().unwrap_or(dir)).await.map_err(fail)?;
-    tokio::fs::write(&to, &bytes).await.map_err(fail)?;
+    // (A half one would count as the whole one ever after.)
+    crate::store::write_beside(&to, &bytes, false).map_err(fail)?;
     Ok(to)
 }
 

@@ -1,7 +1,9 @@
 //! Synology Audio Station, over the DSM Web API: the same library the
 //! DS audio app plays, from home (http://nas:5000) or away (your DDNS
-//! address, https://you.synology.me:5001). A QuickConnect ID works too: its
-//! addresses at home and away are looked up, like DS audio does.
+//! address, https://you.synology.me:5001). A QuickConnect ID works too
+//! (mynas.quickconnect.to): its addresses at home and away are looked up, like
+//! DS audio does. The password goes only to the address that was typed, or to
+//! one of the ID's own whose certificate is good.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -75,8 +77,10 @@ async fn query_apis(acc: &Account) -> Result<(HashMap<String, Api>, String), Api
         .await
         .map_err(|e| unreachable(&acc.name, e))?;
     let base = res.url().as_str().split("/webapi/").next().unwrap_or_default().to_owned();
-    let body: Value = res
-        .json()
+    if acc.base().starts_with("https:") && !base.starts_with("https:") {
+        return Err(bad_gateway(format!("{} sends the sign-in on without https. Gamp doesn't do that.", acc.name)));
+    }
+    let body: Value = crate::http::json(res)
         .await
         .map_err(|_| bad_gateway("That address didn't answer like a Synology NAS. Use the DSM address, e.g. http://nas:5000 or https://you.synology.me:5001"))?;
     let mut out = HashMap::new();
@@ -120,7 +124,7 @@ async fn login(acc: &Account, otp: &str) -> Result<(Session, String), ApiError> 
         .send()
         .await
         .map_err(|e| unreachable(&acc.name, e))?;
-    let body: Value = res.json().await.map_err(|e| bad_gateway(format!("{}: {e}", acc.name)))?;
+    let body: Value = crate::http::json(res).await.map_err(|e| bad_gateway(format!("{}: {e}", acc.name)))?;
     if body["success"] != true {
         let code = body["error"]["code"].as_u64().unwrap_or(0);
         let said = format!("{}: {}", if acc.name.is_empty() { "Synology" } else { &acc.name }, why(code));
@@ -134,13 +138,15 @@ async fn login(acc: &Account, otp: &str) -> Result<(Session, String), ApiError> 
     Ok((Session { base, sid, apis, at: Instant::now() }, did))
 }
 
-/// A QuickConnect ID's addresses: at home first, then from away.
+/// A QuickConnect ID's addresses: at home first, then from away. Only those
+/// with a certificate: a bare http://192.168.1.5 is another machine on every
+/// other network.
 async fn quickconnect(id: &str) -> Option<Vec<String>> {
     let ask = |portal: &str| json!({ "version": 1, "command": "get_server_info", "stop_when_error": false, "stop_when_success": false, "id": portal, "serverID": id, "is_gofile": false });
-    let res = client().post("https://global.quickconnect.to/Serv.php").json(&json!([ask("dsm_portal_https"), ask("dsm_portal")])).timeout(Duration::from_secs(8)).send().await.ok()?;
-    let v: Value = res.json().await.ok()?;
-    let (https, http) = (&v[0], &v[1]);
-    if https["errno"] != 0 && http["errno"] != 0 {
+    let res = client().post("https://global.quickconnect.to/Serv.php").json(&json!([ask("dsm_portal_https")])).timeout(Duration::from_secs(8)).send().await.ok()?;
+    let v: Value = crate::http::json(res).await.ok()?;
+    let https = &v[0];
+    if https["errno"] != 0 {
         return None;
     }
     let port = |r: &Value, default: u64| u(&r["service"]["port"]).unwrap_or(default);
@@ -149,9 +155,6 @@ async fn quickconnect(id: &str) -> Option<Vec<String>> {
     // Synology's per-NAS names carry a real certificate, even at home.
     for lan in arr(&https["smartdns"]["lan"]) {
         out.push(format!("https://{}:{}", s(lan), port(https, 5001)));
-    }
-    for i in arr(&http["server"]["interface"]) {
-        out.push(format!("http://{}:{}", s(&i["ip"]), port(http, 5000)));
     }
     for host in [s(&https["server"]["ddns"]), s(&https["smartdns"]["external"]), s(&https["smartdns"]["host"])] {
         if !host.is_empty() && host != "NULL" {
@@ -183,19 +186,69 @@ fn quickconnect_id(host: &str, path: &str) -> Option<String> {
 async fn addresses(typed: &str) -> Vec<String> {
     let Ok(mut url) = url::Url::parse(typed) else { return vec![typed.to_owned()] };
     let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-    let qc = quickconnect_id(&host, url.path());
-    // A bare name ("mynas") is a QuickConnect ID or a name on this network.
-    let bare = url.port().is_none() && !host.contains('.') && host.parse::<std::net::IpAddr>().is_err() && host != "localhost";
+    if let Some(id) = quickconnect_id(&host, url.path()) {
+        return quickconnect(&id).await.unwrap_or_default();
+    }
+    // (A bare name is one on this network. As a QuickConnect ID, it could be
+    // anybody's in the world.)
     if url.port().is_none() {
         let _ = url.set_port(Some(if url.scheme() == "https" { 5001 } else { 5000 }));
     }
-    let typed = url.as_str().trim_end_matches('/').to_owned();
-    let found = match qc.clone().or(bare.then_some(host)).filter(|id| !id.is_empty()) {
-        Some(id) => quickconnect(&id).await.unwrap_or_default(),
-        None => Vec::new(),
-    };
-    // A bare name on this network wins over a QuickConnect ID of the same name.
-    if qc.is_some() && !found.is_empty() { found } else { std::iter::once(typed).chain(found).collect() }
+    vec![url.as_str().trim_end_matches('/').to_owned()]
+}
+
+/// The name in an address that is only a name ("nas"), as on a home network.
+fn bare_name(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    match url.host()? {
+        url::Host::Domain(d) if !d.contains('.') && d != "localhost" => Some(d.to_owned()),
+        _ => None,
+    }
+}
+
+/// Accounts whose bare name isn't on this network now.
+fn lost() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static L: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+/// The name to ask about: Gamp up to 0.3.58 looked a bare name up as a
+/// QuickConnect ID too. It may be one, but only its owner can say so.
+pub fn maybe_quickconnect(acc: &Account) -> Option<String> {
+    let first = acc.alt_urls.first().unwrap_or(&acc.url);
+    let name = bare_name(first).filter(|_| acc.kind == Kind::Synology)?;
+    (acc.url != *first || lost().lock().unwrap().contains(&acc.id)).then_some(name)
+}
+
+/// They said it is: from now on it's kept as one.
+pub async fn is_quickconnect(id: &str) -> Result<(), ApiError> {
+    let mut acc = find(id).await?;
+    let name = maybe_quickconnect(&acc).ok_or_else(|| not_found("That NAS"))?;
+    acc.url = format!("https://{name}.quickconnect.to");
+    connect(&mut acc, "").await?;
+    save_account(acc).await
+}
+
+/// An account with the addresses its password may go to, whatever an older
+/// Gamp kept: the one typed, or a QuickConnect ID's with a certificate.
+fn settled(acc: &Account) -> Result<Account, ApiError> {
+    let mut acc = acc.clone();
+    let first = acc.alt_urls.first().unwrap_or(&acc.url).clone();
+    if bare_name(&first).is_some() {
+        (acc.url, acc.alt_urls) = (first.clone(), vec![first]);
+    } else if acc.alt_urls.len() > 1 {
+        acc.alt_urls.retain(|u| u.starts_with("https://"));
+        // (Checked, even where a self-signed one was allowed before.)
+        acc.insecure = false;
+        if !acc.alt_urls.contains(&acc.url) {
+            acc.url = acc.alt_urls.first().ok_or_else(|| no_way(&acc))?.clone();
+        }
+    }
+    Ok(acc)
+}
+
+fn no_way(acc: &Account) -> ApiError {
+    bad_gateway(format!("QuickConnect gives no safe address for {}. Type the NAS's own address, like https://you.synology.me:5001", acc.name))
 }
 
 /// Whether DSM answers at `url` (within 4 s).
@@ -216,7 +269,10 @@ async fn pick(acc: &mut Account) -> Result<(), ApiError> {
             acc.url = url;
             Ok(())
         }
-        None => Err(bad_gateway(format!("Can't reach {} at {}", acc.name, acc.alt_urls.join(", ")))),
+        None => Err(match bare_name(acc.alt_urls.first().unwrap_or(&acc.url)) {
+            Some(name) => bad_gateway(format!("\u{201c}{name}\u{201d} isn't on this network. If it's your QuickConnect ID, type {name}.quickconnect.to")),
+            None => bad_gateway(format!("Can't reach {} at {}", acc.name, acc.alt_urls.iter().map(|u| shown(u)).collect::<Vec<_>>().join(", "))),
+        }),
     }
 }
 
@@ -225,6 +281,12 @@ pub async fn connect(acc: &mut Account, otp: &str) -> Result<(), ApiError> {
         return Err(bad_gateway("Type your DSM user name"));
     }
     acc.alt_urls = addresses(&acc.url).await;
+    if acc.alt_urls.is_empty() {
+        return Err(no_way(acc));
+    }
+    // (A QuickConnect ID's have a certificate to check.)
+    let typed = url::Url::parse(&acc.url)?;
+    acc.insecure &= quickconnect_id(typed.host_str().unwrap_or_default(), typed.path()).is_none();
     pick(acc).await?;
     let (session, did) = login(acc, otp).await?;
     if !did.is_empty() {
@@ -234,7 +296,8 @@ pub async fn connect(acc: &mut Account, otp: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn session(acc: &Account, fresh: bool) -> Result<Session, ApiError> {
+async fn session(kept: &Account, fresh: bool) -> Result<Session, ApiError> {
+    let acc = &settled(kept)?;
     let mut all = sessions().lock().await;
     if !fresh {
         if let Some(s) = all.get(&acc.id) {
@@ -255,13 +318,26 @@ async fn session(acc: &Account, fresh: bool) -> Result<Session, ApiError> {
             let _ = save_account(fresh).await;
             r
         }
-        Err(e) => return Err(e),
+        Err(e) => {
+            let Some(name) = bare_name(acc.base()) else { return Err(e) };
+            if answers(acc, acc.base()).await {
+                return Err(e);
+            }
+            lost().lock().unwrap().insert(acc.id.clone());
+            return Err(bad_gateway(format!("\u{201c}{name}\u{201d} isn't on this network. If it's your QuickConnect ID, say so in the library's Settings.")));
+        }
     };
+    lost().lock().unwrap().remove(&acc.id);
+    // Found at home: nothing left to ask, and the addresses it isn't to go to are gone.
+    if acc.alt_urls != kept.alt_urls && !kept.alt_urls.is_empty() {
+        let _ = save_account(acc.clone()).await;
+    }
     all.insert(acc.id.clone(), s.clone());
     Ok(s)
 }
 
 async fn call(acc: &Account, api: &str, method: &str, params: &[(&str, &str)]) -> Result<Value, ApiError> {
+    let acc = &settled(acc)?;
     for attempt in 0..2 {
         let sess = session(acc, attempt > 0).await?;
         let Some(a) = sess.apis.get(api) else {
@@ -280,7 +356,7 @@ async fn call(acc: &Account, api: &str, method: &str, params: &[(&str, &str)]) -
             Err(_) if attempt == 0 && acc.alt_urls.len() > 1 => continue,
             Err(e) => return Err(unreachable(&acc.name, e)),
         };
-        let body: Value = res.json().await.map_err(|e| bad_gateway(format!("{}: {e}", acc.name)))?;
+        let body: Value = crate::http::json(res).await.map_err(|e| bad_gateway(format!("{}: {e}", acc.name)))?;
         if body["success"] == true {
             return Ok(body["data"].clone());
         }
@@ -460,6 +536,33 @@ mod tests {
         tokio::spawn(async move { axum::serve(l, app).await });
         let (session, _) = login(&account(first), "").await.ok().unwrap();
         assert_eq!((session.sid.as_str(), session.base), ("S1", base));
+    }
+
+    /// A strange machine that would take any sign-in: it never gets one.
+    #[tokio::test]
+    async fn the_password_goes_only_where_it_was_meant_to() {
+        store::init(std::env::temp_dir().join(format!("gamp-core-links-{}", std::process::id())), None);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stranger = nas(seen.clone()).await;
+        let gone = "http://127.0.0.1:9".to_owned();
+        let kept = |id: &str, url: &str, alt: &[&str]| Account { id: id.into(), name: "nas".into(), alt_urls: alt.iter().map(|u| u.to_string()).collect(), ..account(url.to_owned()) };
+        // As 0.3.58 kept a short name: with what was found under it in the world, last signed in there.
+        let bare = kept("synology-bare", &stranger, &["http://gamp-test-no-such-nas:5000", &stranger]);
+        // A QuickConnect ID's addresses at home, without a certificate.
+        let id = kept("synology-id", &gone, &[&gone, &stranger]);
+        assert_eq!(maybe_quickconnect(&bare).as_deref(), Some("gamp-test-no-such-nas"));
+        assert_eq!(maybe_quickconnect(&id), None);
+        let said = browse(&bare, "songs").await.err().unwrap().1;
+        assert!(said.contains("isn't on this network"), "{said}");
+        let said = browse(&id, "songs").await.err().unwrap().1;
+        assert!(said.contains("no safe address"), "{said}");
+        assert!(seen.lock().unwrap().is_empty(), "{:?}", seen.lock().unwrap());
+        // A short name that is typed isn't looked up anywhere.
+        assert_eq!(addresses("http://nas").await, ["http://nas:5000"]);
+        // Kept at home and found there: nothing to ask.
+        assert_eq!(maybe_quickconnect(&kept("synology-home", "http://nas:5000", &["http://nas:5000", "https://a.example:5001"])), None);
+        let with_certificate = settled(&kept("q", "http://192.168.1.5:5000", &["http://192.168.1.5:5000", "https://mynas.synology.me:5001"])).ok().unwrap();
+        assert_eq!((with_certificate.url.as_str(), with_certificate.alt_urls.len()), ("https://mynas.synology.me:5001", 1));
     }
 
     #[tokio::test]

@@ -88,9 +88,11 @@ pub struct Account {
     pub kind: Kind,
     pub name: String,
     /// The server's address, without a trailing slash.
+    #[serde(with = "vault::address")]
     pub url: String,
     /// Other addresses for the same server, tried when `url` stops
     /// answering (Plex: at home and away).
+    #[serde(with = "vault::address::list")]
     pub alt_urls: Vec<String>,
     pub username: String,
     #[serde(with = "vault::secret")]
@@ -317,6 +319,16 @@ pub fn is_audio(name: &str) -> bool {
     AUDIO_TYPES.iter().any(|(e, _)| *e == ext)
 }
 
+/// An address without the user name and password some have in them.
+pub fn shown(url: &str) -> String {
+    let Ok(mut u) = url::Url::parse(url) else { return if vault::is_sealed(url) { String::new() } else { url.to_owned() } };
+    if u.username().is_empty() && u.password().is_none() {
+        return url.to_owned();
+    }
+    let _ = (u.set_username(""), u.set_password(None));
+    u.as_str().trim_end_matches('/').to_owned()
+}
+
 /// "Song.flac" → "Song".
 pub fn stem(name: &str) -> String {
     match name.rsplit_once('.') {
@@ -359,13 +371,13 @@ pub async fn accounts() -> Vec<Account> {
 pub async fn keep_safe() {
     let _g = accounts_lock().lock().await;
     let raw = store::read_json::<Vec<Value>>(ACCOUNTS).await.unwrap_or_default();
-    let open = |a: &Value| ["password", "token"].iter().any(|f| a[f].as_str().is_some_and(|s| !s.is_empty() && !vault::is_sealed(s)));
+    let open = |a: &Value| a["url"].as_str().is_some_and(vault::address::has_password) || ["password", "token"].iter().any(|f| a[f].as_str().is_some_and(|s| !s.is_empty() && !vault::is_sealed(s)));
     if !raw.iter().any(open) || !vault::is_sealed(&vault::seal("x")) {
         return;
     }
     let all = accounts().await;
     // What will be written has to open again, or the file stays as it is.
-    let secrets = |v: &[Account]| v.iter().map(|a| (a.id.clone(), a.password.clone(), a.token.clone())).collect::<Vec<_>>();
+    let secrets = |v: &[Account]| v.iter().map(|a| (a.id.clone(), a.password.clone(), a.token.clone(), a.url.clone())).collect::<Vec<_>>();
     let back = serde_json::to_vec(&all).ok().and_then(|b| serde_json::from_slice::<Vec<Account>>(&b).ok());
     if back.is_none_or(|b| secrets(&b) != secrets(&all)) {
         return log::warn!("the sign-ins stay as they are: what was sealed didn't open again");
@@ -406,7 +418,7 @@ pub async fn find(id: &str) -> Result<Account, ApiError> {
     }
     let a = accounts().await.into_iter().find(|a| a.id == id).ok_or_else(|| not_found("That source"))?;
     // Never sent anywhere sealed: a server counts it as a wrong password, and some lock you out.
-    if vault::is_sealed(&a.password) || vault::is_sealed(&a.token) {
+    if [&a.password, &a.token, &a.url].iter().any(|s| vault::is_sealed(s)) {
         return Err(bad_gateway(vault::LOCKED));
     }
     Ok(a)
@@ -549,7 +561,8 @@ fn info(acc: &Account) -> Value {
         "kind": acc.kind,
         "kindLabel": acc.kind.label(),
         "name": acc.name,
-        "address": if acc.kind == Kind::Dropbox { acc.username.clone() } else { acc.url.clone() },
+        "address": if acc.kind == Kind::Dropbox { acc.username.clone() } else { shown(&acc.url) },
+        "maybeQuickconnect": synology::maybe_quickconnect(acc),
         "group": group,
         "removable": !matches!(acc.kind, Kind::Radio | Kind::Podcasts | Kind::Archive | Kind::Audius | Kind::Dlna),
         "roots": roots(acc.kind),
@@ -729,7 +742,18 @@ pub async fn media(sid: &str, id: &str, sig: &str, headers: &HeaderMap) -> Resul
     }
     let acc = find(sid).await?;
     let up = upstream(&acc, id).await?;
-    proxy(&acc.name, up, headers).await
+    match proxy(&acc.name, up, headers).await {
+        // Moved between home and away: from the address that answers now.
+        Err(e) if acc.kind == Kind::Plex && acc.alt_urls.len() > 1 && e.0 == StatusCode::BAD_GATEWAY => {
+            let mut now = acc.clone();
+            if plex::pick(&mut now).await.is_err() || now.url == acc.url {
+                return Err(e);
+            }
+            let _ = save_account(now.clone()).await;
+            proxy(&now.name, upstream(&now, id).await?, headers).await
+        }
+        r => r,
+    }
 }
 
 // ---- the stream proxy ---------------------------------------------------

@@ -14,7 +14,7 @@ async fn get(path: &str) -> Result<Value, ApiError> {
     if !res.status().is_success() {
         return Err(bad_gateway(format!("Audius answered {}", res.status())));
     }
-    let v: Value = res.json().await.map_err(|e| bad_gateway(format!("Audius: {e}")))?;
+    let v: Value = crate::http::json(res).await.map_err(|e| bad_gateway(format!("Audius: {e}")))?;
     Ok(v["data"].clone())
 }
 

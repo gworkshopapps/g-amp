@@ -37,7 +37,7 @@ async fn get(acc: &Account, path: &str, query: &[(&str, &str)]) -> Result<Value,
         .await
         .map_err(|e| unreachable(&acc.name, e))?;
     match res.status() {
-        s if s.is_success() => res.json().await.map_err(|e| bad_gateway(format!("{}: unexpected answer ({e})", acc.name))),
+        s if s.is_success() => crate::http::json(res).await.map_err(|e| bad_gateway(format!("{}: unexpected answer ({e})", acc.name))),
         StatusCode::UNAUTHORIZED => Err(bad_gateway(format!("{} signed you out. Remove it in Settings and add it again.", acc.name))),
         s => Err(bad_gateway(format!("{} answered {s}", acc.name))),
     }
@@ -57,8 +57,7 @@ pub async fn connect(acc: &mut Account, use_server_name: bool) -> Result<(), Api
     if status == StatusCode::UNAUTHORIZED {
         return Err(bad_gateway("Wrong user name or password"));
     }
-    let body: Value = res
-        .json()
+    let body: Value = crate::http::json(res)
         .await
         .map_err(|_| bad_gateway(format!("That address didn't answer like Jellyfin or Emby ({status}). Check it, including the port (usually 8096).")))?;
     acc.token = s(&body["AccessToken"]);
@@ -143,5 +142,4 @@ pub async fn search(acc: &Account, q: &str) -> Result<Listing, ApiError> {
 pub fn media(acc: &Account, id: &str) -> Upstream {
     // The original file, untouched: seekable, and FLAC stays FLAC.
     Upstream::get(format!("{}/Audio/{}/stream?static=true&api_key={}", acc.base(), urlencoding::encode(id), acc.token))
-        .header("X-Emby-Token", acc.token.clone())
 }

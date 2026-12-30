@@ -187,7 +187,8 @@ impl ApplicationHandler<UserEvent> for Shell {
         win::release_closed();
         // Animate on a clock, not on every event (redraws are events too).
         let now = Instant::now();
-        if now >= self.next_tick {
+        let late = now >= self.next_tick;
+        if late {
             app.tick();
             self.next_tick = now + TICK;
         }
@@ -212,7 +213,7 @@ impl ApplicationHandler<UserEvent> for Shell {
         }
         app.save_tick();
         // Wake often only while something moves; idle is idle.
-        el.set_control_flow(if app.busy() { ControlFlow::WaitUntil(if drop { self.next_tick.min(self.next_drop) } else { self.next_tick }) } else { ControlFlow::Wait });
+        el.set_control_flow(if app.busy() || !late { ControlFlow::WaitUntil(if drop { self.next_tick.min(self.next_drop) } else { self.next_tick }) } else { ControlFlow::Wait });
     }
 }
 
@@ -226,7 +227,7 @@ fn crash_log(data: &std::path::Path) -> Option<String> {
     let write = path.clone();
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if info.location().is_some_and(|l| only_media_keys(l.file()) || l.file().contains("/lofty-")) {
+        if info.location().is_some_and(|l| only_media_keys(l.file()) || l.file().contains("lofty-")) {
             // (A damaged file lofty panics on is caught in gamp_core::library::read_tags.)
             log::info!("not a crash: {info}");
             return;

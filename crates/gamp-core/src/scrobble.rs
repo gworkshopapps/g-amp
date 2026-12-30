@@ -351,7 +351,7 @@ async fn lb_post(token: String, body: Value) -> anyhow::Result<()> {
     if status.is_success() {
         return Ok(());
     }
-    let text = res.text().await.unwrap_or_default();
+    let text = crate::http::text(res).await.unwrap_or_default();
     let why = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_default();
     let msg = format!("ListenBrainz {status} {why}");
     if status == reqwest::StatusCode::BAD_REQUEST { Err(Refused(msg).into()) } else { Err(anyhow!(msg)) }
@@ -366,7 +366,7 @@ pub fn listenbrainz_check(token: &str) -> anyhow::Result<String> {
     block(async move {
         let res = client().get(format!("{LB_API}/validate-token")).header("Authorization", format!("Token {token}")).timeout(TIMEOUT).send().await?;
         let status = res.status();
-        let v: Value = res.json().await.with_context(|| format!("ListenBrainz answered {status}"))?;
+        let v: Value = crate::http::json(res).await.with_context(|| format!("ListenBrainz answered {status}"))?;
         if v["valid"].as_bool() != Some(true) {
             bail!("ListenBrainz didn't accept that token.");
         }
@@ -433,7 +433,7 @@ fn scrobble_params(batch: &[Queued]) -> Vec<(String, String)> {
 async fn lastfm_post(params: Vec<(String, String)>) -> anyhow::Result<Value> {
     let res = client().post(LASTFM_API).timeout(TIMEOUT).form(&params).send().await?;
     let status = res.status();
-    let v: Value = res.json().await.with_context(|| format!("Last.fm answered {status}"))?;
+    let v: Value = crate::http::json(res).await.with_context(|| format!("Last.fm answered {status}"))?;
     let Some(code) = v["error"].as_i64() else { return Ok(v) };
     let msg = match code {
         9 => "Sign in to Last.fm again.".to_string(),

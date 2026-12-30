@@ -70,7 +70,7 @@ impl App {
                     self.seek((self.main.elapsed + s).max(0.0));
                 }
                 MediaControlEvent::SetPosition(MediaPosition(p)) => self.seek(p.as_secs_f64()),
-                MediaControlEvent::SetVolume(v) => self.player.set_volume(v as f32),
+                MediaControlEvent::SetVolume(v) => self.set_volume(v as f32, false),
                 MediaControlEvent::Raise => {
                     if let Some(w) = self.win(Kind::Main).and_then(|w| w.window.clone()) {
                         w.focus_window();
@@ -159,7 +159,7 @@ fn cover(e: &crate::playlist::Entry) -> Option<String> {
     ["cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png", "albumart.jpg", "Cover.jpg", "Folder.jpg"].iter().map(|n| folder.join(n)).find(|p| p.exists()).map(|p| file_url(&p))
 }
 
-fn file_url(p: &std::path::Path) -> String {
+pub(crate) fn file_url(p: &std::path::Path) -> String {
     url_from_path(p)
 }
 

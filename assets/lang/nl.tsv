@@ -351,7 +351,9 @@ Add any folder. Network drives work once mounted in Finder (Go › Connect to Se
 Add any folder, a mapped drive, or a \\server\share path.	Voeg een willekeurige map, een gekoppelde schijf of een pad als \\server\share toe.
 Add any folder, including network shares mounted under /mnt or /media.	Voeg een willekeurige map toe, ook netwerkshares die onder /mnt of /media zijn gekoppeld.
 Finder is connecting. Then Add folder… › /Volumes.	Finder maakt verbinding. Daarna Map toevoegen… › /Volumes.
-QuickConnect ID, or http://diskstation:5000	QuickConnect-ID, of http://diskstation:5000
+mynas.quickconnect.to, or http://diskstation:5000	mynas.quickconnect.to of http://diskstation:5000
+Is “{}” your QuickConnect ID? Gamp signs in there only if you say so.	Is ‘{}’ jouw QuickConnect-ID? Gamp meldt zich daar alleen aan als jij het zegt.
+Yes, it's mine	Ja, van mij
 GAMP IN YOUR BROWSER: DROP MUSIC FILES OR A WINAMP SKIN HERE, OR PRESS EJECT	GAMP IN JE BROWSER: SLEEP MUZIEKBESTANDEN OF EEN WINAMP-SKIN HIERHEEN, OF DRUK OP EJECT
 THAT ONE IS IN THE DESKTOP APP	DIE ZIT IN DE DESKTOP-APP
 CAN'T PLAY THAT FILE IN A BROWSER	KAN DAT BESTAND NIET AFSPELEN IN EEN BROWSER
@@ -442,3 +444,4 @@ Undo playlist change	Wijziging van afspeellijst ongedaan maken
 PLAYLIST IS BACK	AFSPEELLIJST IS TERUG
 {} BRINGS THE LIST BACK	{} HAALT DE LIJST TERUG
 Really remove?	Echt verwijderen?
+Best with https:// if the server has it. With http://, nothing proves that it's yours that answers.	Liefst met https:// als de server dat kan. Bij http:// bewijst niets dat het die van jou is die antwoordt.

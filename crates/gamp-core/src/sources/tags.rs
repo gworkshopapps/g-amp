@@ -14,6 +14,7 @@ use lofty::prelude::*;
 use super::*;
 
 const HEAD: u64 = 128 * 1024;
+const ENOUGH: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 3 } else { 10 });
 
 #[derive(Clone, Default)]
 struct Found {
@@ -37,6 +38,8 @@ struct Sparse {
     head: Vec<u8>,
     len: u64,
     pos: u64,
+    /// Zeros given out: a server can claim any length.
+    zeros: u64,
 }
 
 impl Read for Sparse {
@@ -49,6 +52,10 @@ impl Read for Sparse {
             *b = self.head.get(self.pos as usize + i).copied().unwrap_or(0);
         }
         self.pos += n as u64;
+        self.zeros += self.pos.saturating_sub(self.head.len() as u64).min(n as u64);
+        if self.zeros > 16 << 20 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
         Ok(n)
     }
 }
@@ -70,7 +77,7 @@ impl Seek for Sparse {
 
 fn parse(head: Vec<u8>, len: u64, ext: &str) -> Option<Found> {
     let read = |props: bool| {
-        let r = Sparse { head: head.clone(), len, pos: 0 };
+        let r = Sparse { head: head.clone(), len, pos: 0, zeros: 0 };
         let mut probe = lofty::probe::Probe::new(r).options(ParseOptions::new().read_properties(props));
         if let Some(t) = lofty::file::FileType::from_ext(ext) {
             probe = probe.set_file_type(t);
@@ -159,6 +166,8 @@ where
         let c = cache().lock().unwrap();
         todo.iter().filter(|(_, k)| !c.contains_key(k)).cloned().collect()
     };
+    // A slow server gets ten seconds; what came by then is shown, the rest next time.
+    let enough = tokio::time::sleep(ENOUGH);
     let found: Vec<(String, Option<Found>)> = futures_util::stream::iter(missing)
         .map(|(n, key)| {
             let id = items[n].id.clone();
@@ -172,11 +181,15 @@ where
             }
         })
         .buffer_unordered(6)
+        .take_until(enough)
         .collect()
         .await;
     let mut c = cache().lock().unwrap();
     for (k, f) in found {
-        c.insert(k, f);
+        // (One that didn't answer is asked again the next time.)
+        if f.is_some() {
+            c.insert(k, f);
+        }
     }
     for (n, key) in todo {
         let Some(Some(f)) = c.get(&key) else { continue };
@@ -196,5 +209,17 @@ where
         if f.duration.is_some() {
             item.duration = f.duration;
         }
+    }
+}
+
+#[cfg(test)]
+mod length_tests {
+    #[test]
+    fn a_made_up_length_does_not_hold_up_a_listing() {
+        let mut head = b"ID3\x04\0\0\0\0\0\x0a".to_vec();
+        head.resize(super::HEAD as usize, 0);
+        let t = std::time::Instant::now();
+        super::parse(head, 1 << 50, "mp3");
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
     }
 }

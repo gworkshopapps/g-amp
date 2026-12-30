@@ -185,9 +185,12 @@ async fn ensure_callback_listener() -> Result<(), ApiError> {
             let done_tx = done_tx.clone();
             async move {
                 let origin = APP_ORIGIN.get().cloned().unwrap_or_default();
+                let ours = pending().lock().unwrap().as_ref().is_some_and(|p| Some(&p.state) == q.get("state"));
                 let result = finish_login(&q).await.map_err(|e| e.1);
                 let target = format!("{origin}{}", crate::shell::after_sign_in("Spotify", result));
-                let _ = done_tx.try_send(());
+                if ours {
+                    let _ = done_tx.try_send(());
+                }
                 Redirect::to(&target)
             }
         }),
@@ -209,8 +212,12 @@ async fn finish_login(q: &std::collections::HashMap<String, String>) -> Result<(
     if let Some(e) = q.get("error") {
         return Err(err(StatusCode::UNAUTHORIZED, format!("Spotify sign-in: {e}")));
     }
-    let p = pending().lock().unwrap().take();
-    let Some(p) = p.filter(|p| p.at.elapsed() < Duration::from_secs(600) && Some(&p.state) == q.get("state")) else {
+    // (Another page can ask here too: that doesn't end the sign-in under way.)
+    let p = {
+        let mut p = pending().lock().unwrap();
+        if p.as_ref().is_some_and(|p| Some(&p.state) == q.get("state")) { p.take() } else { None }
+    };
+    let Some(p) = p.filter(|p| p.at.elapsed() < Duration::from_secs(600)) else {
         return Err(err(StatusCode::BAD_REQUEST, "This Spotify sign-in expired. Try again."));
     };
     let code = q.get("code").cloned().unwrap_or_default();
@@ -225,7 +232,7 @@ async fn finish_login(q: &std::collections::HashMap<String, String>) -> Result<(
 async fn token_request(params: &[(&str, &str)]) -> Result<(), ApiError> {
     let res = client().post("https://accounts.spotify.com/api/token").form(params).send().await?;
     let status = res.status();
-    let body: Value = res.json().await.unwrap_or_default();
+    let body: Value = crate::http::json(res).await.unwrap_or_default();
     if !status.is_success() {
         let why = body["error_description"].as_str().or(body["error"].as_str()).unwrap_or("unknown error");
         if body["error"] == "invalid_grant" {
@@ -781,3 +788,16 @@ pub async fn test_tone(headers: HeaderMap) -> Result<Response, ApiError> {
     Ok(res.body(body)?)
 }
 
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::*;
+    /// A page opened meanwhile asks http://127.0.0.1:8898/login?state=x.
+    #[tokio::test]
+    async fn a_strange_callback_does_not_end_the_sign_in() {
+        *pending().lock().unwrap() = Some(Pending { verifier: "v".into(), state: "right".into(), at: Instant::now() });
+        let q = std::collections::HashMap::from([("state".to_owned(), "wrong".to_owned())]);
+        assert!(finish_login(&q).await.is_err());
+        assert!(pending().lock().unwrap().is_some(), "the real sign-in is now \"expired\"");
+    }
+}

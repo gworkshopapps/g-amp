@@ -37,11 +37,11 @@ fn blocked(headers: &axum::http::HeaderMap) -> bool {
 /// The web player's public client id, read from its scripts.
 async fn find_client_id() -> Result<String, ApiError> {
     let fail = |e: String| err(StatusCode::BAD_GATEWAY, format!("Can't reach SoundCloud: {e}"));
-    let res = client().get("https://soundcloud.com/").header("User-Agent", UA).send().await.map_err(|e| fail(e.to_string()))?;
+    let res = client().get("https://soundcloud.com/").header("User-Agent", UA).send().await.map_err(|e| crate::sources::unreachable("SoundCloud", e))?;
     if blocked(res.headers()) {
         return Err(err(StatusCode::BAD_GATEWAY, BLOCKED));
     }
-    let page = res.text().await.map_err(|e| fail(e.to_string()))?;
+    let page = crate::http::text(res).await.map_err(|e| fail(e.to_string()))?;
     let mut scripts: Vec<String> = page
         .split("<script")
         .filter_map(|tag| {
@@ -53,7 +53,7 @@ async fn find_client_id() -> Result<String, ApiError> {
     scripts.reverse();
     for src in scripts.iter().take(8) {
         let Ok(r) = client().get(src).header("User-Agent", UA).send().await else { continue };
-        let Ok(js) = r.text().await else { continue };
+        let Ok(js) = crate::http::text(r).await else { continue };
         if let Some(id) = extract_client_id(&js) {
             return Ok(id);
         }
@@ -94,12 +94,12 @@ async fn get(url: &str) -> Result<Value, ApiError> {
         let id = client_id(attempt > 0).await?;
         let sep = if url.contains('?') { '&' } else { '?' };
         let full = if url.starts_with("http") { format!("{url}{sep}client_id={id}") } else { format!("{API}{url}{sep}client_id={id}") };
-        let res = client().get(&full).header("User-Agent", UA).send().await.map_err(|e| err(StatusCode::BAD_GATEWAY, format!("SoundCloud: {e}")))?;
+        let res = client().get(&full).header("User-Agent", UA).send().await.map_err(|e| crate::sources::unreachable("SoundCloud", e))?;
         if blocked(res.headers()) {
             return Err(err(StatusCode::BAD_GATEWAY, BLOCKED));
         }
         match res.status() {
-            s if s.is_success() => return res.json().await.map_err(|e| err(StatusCode::BAD_GATEWAY, format!("SoundCloud: {e}"))),
+            s if s.is_success() => return crate::http::json(res).await.map_err(|e| err(StatusCode::BAD_GATEWAY, format!("SoundCloud: {e}"))),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if attempt == 0 => continue,
             StatusCode::NOT_FOUND => return Err(err(StatusCode::NOT_FOUND, "SoundCloud doesn't have that (or it's private)")),
             s => return Err(err(StatusCode::BAD_GATEWAY, format!("SoundCloud answered {s}"))),

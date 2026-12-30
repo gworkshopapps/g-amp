@@ -190,8 +190,30 @@ pub fn parse_viscolor(text: &str) -> Vec<[u8; 3]> {
 /// a few MB and a few hundred pixels, and a small file can claim gigabytes.
 const MAX_UNPACKED: u64 = 64 << 20;
 const MAX_SIDE: u32 = 4096;
+/// Pixels in all its sheets: a tiny picture file can be a huge empty picture.
+const MAX_PIXELS: u64 = 16 << 20;
 
-fn picture(data: &[u8]) -> image::ImageResult<RgbaImage> {
+/// A BMP some old tool left a little short: the rest is black.
+fn whole(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let word = |i: usize| data.get(i..i + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]).unsigned_abs() as u64);
+    let need = (|| {
+        let (from, w, h, bits, packed) = (word(10)?, word(18)?, word(22)?, word(28)? & 0xffff, word(30)?);
+        (packed == 0 && w <= MAX_SIDE.into() && h <= MAX_SIDE.into() && bits <= 32).then(|| from.min(1 << 16) + (w * bits).div_ceil(32) * 4 * h)
+    })();
+    match need {
+        Some(n) if data.starts_with(b"BM") && (data.len() as u64) < n => {
+            let mut v = data.to_vec();
+            v.resize(n as usize, 0);
+            v.into()
+        }
+        _ => data.into(),
+    }
+}
+
+fn picture(data: &[u8], left: &mut u64) -> anyhow::Result<RgbaImage> {
+    let data = &*whole(data);
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?.into_dimensions()?;
+    *left = left.checked_sub(u64::from(w) * u64::from(h)).ok_or_else(|| anyhow::anyhow!("too many pixels"))?;
     let mut r = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     (limits.max_image_width, limits.max_image_height) = (Some(MAX_SIDE), Some(MAX_SIDE));
@@ -221,27 +243,34 @@ impl Skin {
         let mut files: HashMap<String, Vec<u8>> = HashMap::new();
         let mut left = MAX_UNPACKED;
         for i in 0..zip.len() {
-            let mut f = zip.by_index(i)?;
+            // One damaged file in it isn't the end of the skin.
+            let Ok(mut f) = zip.by_index(i) else { continue };
             if f.is_dir() {
                 continue;
             }
-            let name = f.name()?.rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase();
+            let Ok(name) = f.name() else { continue };
+            let name = name.rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase();
             let mut data = Vec::new();
-            f.by_ref().take(left + 1).read_to_end(&mut data)?;
+            if let Err(e) = f.by_ref().take(left + 1).read_to_end(&mut data) {
+                log::warn!("skin: {name}: {e}");
+            }
             left = left.checked_sub(data.len() as u64).ok_or_else(|| anyhow::anyhow!("it's too big"))?;
             files.insert(name, data);
         }
-        let mut sheets = HashMap::new();
+        let (mut sheets, mut pixels) = (HashMap::new(), MAX_PIXELS);
         for (sheet, file) in SHEETS {
             let found = ["bmp", "png"].iter().find_map(|ext| files.get(&format!("{file}.{ext}")));
             if let Some(data) = found {
-                match picture(data) {
+                match picture(data, &mut pixels) {
                     Ok(img) => {
                         sheets.insert(*sheet, img);
                     }
                     Err(e) => log::warn!("skin: can't read {file}: {e}"),
                 }
             }
+        }
+        if sheets.is_empty() && !["pledit.txt", "viscolor.txt", "region.txt"].iter().any(|t| files.contains_key(*t)) {
+            anyhow::bail!("there is no skin in it");
         }
         // Winamp's own fallbacks inside a skin.
         if !sheets.contains_key("BALANCE") {

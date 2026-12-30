@@ -156,7 +156,8 @@ pub fn parse_description(xml: &str, location: &str) -> Option<(String, String, S
 }
 
 async fn describe(location: &str) -> anyhow::Result<Option<Account>> {
-    let xml = client().get(location).timeout(Duration::from_secs(4)).send().await?.text().await?;
+    let xml = client().get(location).timeout(Duration::from_secs(4)).send().await?;
+    let xml = crate::http::text(xml).await?;
     let Some((name, udn, control)) = parse_description(&xml, location) else { return Ok(None) };
     let id = format!("dlna-{}", hex::encode(&Sha1::digest(udn.as_bytes())[..4]));
     Ok(Some(Account { id, kind: Kind::Dlna, name, url: control, ..Default::default() }))
@@ -185,7 +186,7 @@ async fn browse_page(acc: &Account, object: &str, start: usize) -> Result<(Strin
     if !res.status().is_success() {
         return Err(bad_gateway(format!("{} answered {}", acc.name, res.status())));
     }
-    let xml = res.text().await.map_err(|e| unreachable(&acc.name, e))?;
+    let xml = crate::http::text(res).await.map_err(|e| bad_gateway(format!("{}: {e}", acc.name)))?;
     let doc = roxmltree::Document::parse(&xml).map_err(|e| bad_gateway(format!("{}: {e}", acc.name)))?;
     let field = |name: &str| doc.descendants().find(|n| n.tag_name().name() == name).and_then(|n| n.text()).unwrap_or("").to_owned();
     Ok((field("Result"), field("NumberReturned").parse().unwrap_or(0), field("TotalMatches").parse().unwrap_or(0)))
@@ -234,7 +235,8 @@ pub async fn browse(acc: &Account, node: &str) -> Result<Listing, ApiError> {
         let (didl, returned, total) = browse_page(acc, object, start).await?;
         items.extend(parse_didl(&didl));
         start += returned;
-        if returned == 0 || start >= total || start >= 10_000 {
+        // (A total of 0 with something in it: the server doesn't know.)
+        if returned == 0 || total > 0 && start >= total || start >= 10_000 {
             break;
         }
     }

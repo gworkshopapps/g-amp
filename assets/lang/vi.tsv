@@ -351,7 +351,9 @@ Add any folder. Network drives work once mounted in Finder (Go › Connect to Se
 Add any folder, a mapped drive, or a \\server\share path.	Thêm thư mục bất kỳ, ổ đĩa đã ánh xạ, hoặc đường dẫn \\server\share.
 Add any folder, including network shares mounted under /mnt or /media.	Thêm thư mục bất kỳ, kể cả thư mục mạng được gắn trong /mnt hoặc /media.
 Finder is connecting. Then Add folder… › /Volumes.	Finder đang kết nối. Sau đó chọn Thêm thư mục… › /Volumes.
-QuickConnect ID, or http://diskstation:5000	ID QuickConnect, hoặc http://diskstation:5000
+mynas.quickconnect.to, or http://diskstation:5000	mynas.quickconnect.to hoặc http://diskstation:5000
+Is “{}” your QuickConnect ID? Gamp signs in there only if you say so.	“{}” có phải là ID QuickConnect của bạn không? Gamp chỉ đăng nhập ở đó khi bạn xác nhận.
+Yes, it's mine	Đúng, của tôi
 GAMP IN YOUR BROWSER: DROP MUSIC FILES OR A WINAMP SKIN HERE, OR PRESS EJECT	GAMP TRONG TRÌNH DUYỆT: THẢ TỆP NHẠC HOẶC SKIN WINAMP VÀO ĐÂY, HOẶC NHẤN NÚT EJECT
 THAT ONE IS IN THE DESKTOP APP	TÍNH NĂNG NÀY CÓ TRONG ỨNG DỤNG MÁY TÍNH
 CAN'T PLAY THAT FILE IN A BROWSER	KHÔNG PHÁT ĐƯỢC TỆP ĐÓ TRONG TRÌNH DUYỆT
@@ -442,3 +444,4 @@ Undo playlist change	Hoàn tác thay đổi danh sách phát
 PLAYLIST IS BACK	DANH SÁCH ĐÃ TRỞ LẠI
 {} BRINGS THE LIST BACK	{} ĐỂ LẤY LẠI DANH SÁCH
 Really remove?	Xóa thật chứ?
+Best with https:// if the server has it. With http://, nothing proves that it's yours that answers.	Tốt nhất dùng https:// nếu máy chủ hỗ trợ. Với http://, không có gì chứng minh máy trả lời là máy của bạn.

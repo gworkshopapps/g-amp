@@ -10,7 +10,7 @@ async fn get_json(url: &str) -> Result<Value, ApiError> {
     if !res.status().is_success() {
         return Err(bad_gateway(format!("archive.org answered {}", res.status())));
     }
-    res.json().await.map_err(|e| bad_gateway(format!("archive.org: {e}")))
+    crate::http::json(res).await.map_err(|e| bad_gateway(format!("archive.org: {e}")))
 }
 
 async fn find_items(query: &str) -> Result<Listing, ApiError> {

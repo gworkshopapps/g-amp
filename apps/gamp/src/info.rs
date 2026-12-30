@@ -37,18 +37,7 @@ fn file_info(e: &Entry) -> (Vec<String>, Vec<(String, String)>, Option<f64>) {
         return (tags, rows, duration);
     };
     if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
-        let s = |v: Option<std::borrow::Cow<str>>| v.map(|v| v.trim().to_owned()).unwrap_or_default();
-        tags[0] = s(tag.title());
-        tags[1] = s(tag.artist());
-        tags[2] = s(tag.album());
-        tags[3] = tag.year().map(|y| y.to_string()).unwrap_or_default();
-        tags[4] = match (tag.track(), tag.track_total()) {
-            (Some(t), Some(n)) => format!("{t}/{n}"),
-            (Some(t), None) => t.to_string(),
-            _ => String::new(),
-        };
-        tags[5] = s(tag.genre());
-        tags[6] = s(tag.comment());
+        tags = shown(tag);
     }
     let p = file.properties();
     let d = p.duration().as_secs_f64();
@@ -86,58 +75,92 @@ fn file_info(e: &Entry) -> (Vec<String>, Vec<(String, String)>, Option<f64>) {
     (tags, rows, duration)
 }
 
-/// Writes the tags to the file; empty fields are removed.
+/// A tag as the box shows it (see `TAGS`).
+fn shown(tag: &lofty::tag::Tag) -> Vec<String> {
+    use lofty::prelude::*;
+    let s = |v: Option<std::borrow::Cow<str>>| v.map(|v| v.trim().to_owned()).unwrap_or_default();
+    let track = match (tag.track(), tag.track_total()) {
+        (Some(t), Some(n)) => format!("{t}/{n}"),
+        (Some(t), None) => t.to_string(),
+        _ => String::new(),
+    };
+    vec![s(tag.title()), s(tag.artist()), s(tag.album()), tag.year().map(|y| y.to_string()).unwrap_or_default(), track, s(tag.genre()), s(tag.comment())]
+}
+
+/// Writes the fields that were changed to the file; emptied ones are removed.
+/// The others stay as they are: a song can have more artists than the one shown.
 fn save_tags(path: &std::path::Path, tags: &[String]) -> Result<(), String> {
     use lofty::config::WriteOptions;
     use lofty::prelude::*;
-    use lofty::tag::Tag;
+    use lofty::tag::{ItemKey, Tag};
     let mut file = gamp_core::library::read_tags(path)?;
     if file.primary_tag_mut().is_none() {
         let t = file.primary_tag_type();
         file.insert_tag(Tag::new(t));
     }
     let tag = file.primary_tag_mut().ok_or("no tag")?;
-    let text = |i: usize| tags.get(i).map(|t| t.trim()).filter(|t| !t.is_empty()).map(str::to_owned);
-    match text(0) {
-        Some(v) => tag.set_title(v),
-        None => tag.remove_title(),
-    }
-    match text(1) {
-        Some(v) => tag.set_artist(v),
-        None => tag.remove_artist(),
-    }
-    match text(2) {
-        Some(v) => tag.set_album(v),
-        None => tag.remove_album(),
-    }
-    match text(3).and_then(|v| v.parse::<u32>().ok()) {
-        Some(v) => tag.set_year(v),
-        None => tag.remove_year(),
-    }
-    let (track, total) = match text(4) {
-        Some(v) => {
-            let (a, b) = v.split_once(['/', ' ']).map(|(a, b)| (a.trim(), b.trim().trim_start_matches("of").trim())).unwrap_or((v.as_str(), ""));
-            (a.parse::<u32>().ok(), b.parse::<u32>().ok())
+    let was = shown(tag);
+    for (i, new) in tags.iter().enumerate().take(TAGS.len()) {
+        let v = new.trim().to_owned();
+        if v == was[i] {
+            continue;
         }
-        None => (None, None),
-    };
-    match track {
-        Some(v) => tag.set_track(v),
-        None => tag.remove_track(),
+        match i {
+            0 if v.is_empty() => tag.remove_title(),
+            0 => tag.set_title(v),
+            1 if v.is_empty() => tag.remove_artist(),
+            1 => tag.set_artist(v),
+            2 if v.is_empty() => tag.remove_album(),
+            2 => tag.set_album(v),
+            3 => {
+                // (lofty cuts the old date after four bytes, be it inside a letter.)
+                if tag.get_string(&ItemKey::RecordingDate).is_some_and(|d| !d.is_char_boundary(4)) {
+                    tag.remove_key(&ItemKey::RecordingDate);
+                }
+                match v.parse::<u32>() {
+                    Ok(y) => tag.set_year(y),
+                    Err(_) => tag.remove_year(),
+                }
+            }
+            4 => {
+                let (a, b) = v.split_once(['/', ' ']).map(|(a, b)| (a.trim(), b.trim().trim_start_matches("of").trim())).unwrap_or((v.as_str(), ""));
+                match a.parse::<u32>() {
+                    Ok(n) => tag.set_track(n),
+                    Err(_) => tag.remove_track(),
+                }
+                match b.parse::<u32>() {
+                    Ok(n) => tag.set_track_total(n),
+                    Err(_) => tag.remove_track_total(),
+                }
+            }
+            5 if v.is_empty() => tag.remove_genre(),
+            5 => tag.set_genre(v),
+            6 if v.is_empty() => tag.remove_comment(),
+            _ => tag.set_comment(v),
+        }
     }
-    match total {
-        Some(v) => tag.set_track_total(v),
-        None => tag.remove_track_total(),
+    // (An ID3v2.3 tag stays one: some players and cars read nothing newer.)
+    let mut head = [0u8; 4];
+    let old = std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head == *b"ID3\x03";
+    in_a_copy(path, |p| file.save_to_path(p, WriteOptions::default().use_id3v23(old)).map_err(|e| e.to_string()))
+}
+
+/// Changes a file in a copy beside it, which then takes its place: cut short
+/// (a full disk, no power), the music is still whole. It may be playing, too.
+fn in_a_copy(path: &std::path::Path, change: impl Fn(&std::path::Path) -> Result<(), String>) -> Result<(), String> {
+    // (Behind a link, the file itself.)
+    let path = &path.canonicalize().map_err(|e| e.to_string())?;
+    let mut name = std::ffi::OsString::from(".gamp-");
+    name.push(path.file_name().unwrap_or_default());
+    let copy = path.with_file_name(name);
+    let done = std::fs::copy(path, &copy).map_err(|e| e.to_string()).and_then(|_| {
+        change(&copy)?;
+        std::fs::OpenOptions::new().write(true).open(&copy).and_then(|f| f.sync_all()).and_then(|()| std::fs::rename(&copy, path)).map_err(|e| e.to_string())
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&copy);
     }
-    match text(5) {
-        Some(v) => tag.set_genre(v),
-        None => tag.remove_genre(),
-    }
-    match text(6) {
-        Some(v) => tag.set_comment(v),
-        None => tag.remove_comment(),
-    }
-    file.save_to_path(path, WriteOptions::default()).map_err(|e| e.to_string())
+    done
 }
 
 impl App {
@@ -243,10 +266,10 @@ impl App {
         let tags: Vec<String> = self.info.view.fields.iter().map(|(_, f)| f.value.clone()).collect();
         match save_tags(&path, &tags) {
             Ok(()) => {
-                if let Some(e) = self.info.index.and_then(|i| self.playlist.entries.get_mut(i)) {
-                    let fresh = Entry::read(&path);
-                    e.title = fresh.title;
-                    e.artist = fresh.artist;
+                // (By the file: the list may have been sorted since. A part has its own name.)
+                let fresh = Entry::read(&path);
+                for e in self.playlist.entries.iter_mut().filter(|e| e.url.is_none() && e.path == path && e.start == 0.0 && e.end.is_none()) {
+                    (e.title, e.artist) = (fresh.title.clone(), fresh.artist.clone());
                 }
                 self.info.view.status = "Saved".into();
                 self.update_title();
@@ -387,5 +410,223 @@ mod tests {
         let lost: Vec<&str> = [("New", &b"New"[..]), ("full date", b"2001-05-03"), ("chapters", b"CHAP"), ("private frame", b"PRIV"), ("own field", b"MOOD")].iter().filter(|(_, b)| !has(b)).map(|(n, _)| *n).collect();
         assert!(lost.is_empty(), "lost: {lost:?}");
         assert!(has(&audio.repeat(50)), "the music itself");
+    }
+
+    fn saved(name: &str, file: &[u8], change: impl Fn(&mut Vec<String>)) -> Vec<u8> {
+        let path = std::env::temp_dir().join(format!("gamp-kept-{}-{name}", std::process::id()));
+        std::fs::write(&path, file).unwrap();
+        let (mut tags, _, _) = file_info(&Entry { path: path.clone(), ..Default::default() });
+        change(&mut tags);
+        save_tags(&path, &tags).unwrap();
+        let after = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        after
+    }
+
+    /// Every frame of an ID3v2 tag, whole, in no order.
+    fn id3(file: &[u8]) -> Vec<Vec<u8>> {
+        let size = |b: &[u8], bits: u32| b.iter().fold(0usize, |n, b| n << bits | usize::from(*b));
+        let (end, mut at, mut frames) = (10 + size(&file[6..10], 7), 10, Vec::new());
+        while at + 10 <= end && file[at] != 0 {
+            let n = 10 + size(&file[at + 4..at + 8], if file[3] == 4 { 7 } else { 8 });
+            frames.push([&file[at..at + 4], &file[at + 10..at + n]].concat());
+            at += n;
+        }
+        frames.sort();
+        frames
+    }
+
+    #[test]
+    fn every_other_mp3_frame_survives_byte_for_byte() {
+        let utf16 = |t: &str| [&[1u8, 0xff, 0xfe][..], &t.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()].concat();
+        for version in [3u8, 4] {
+            let frame = |id: &[u8; 4], body: &[u8]| {
+                let n = body.len();
+                let size = if version == 4 { [0, 0, (n >> 7) as u8, (n & 127) as u8] } else { (n as u32).to_be_bytes() };
+                [&id[..], &size, &[0, 0], body].concat()
+            };
+            let mut list = vec![
+                frame(b"TIT2", b"\x00Old"),
+                frame(b"TPE1", if version == 4 { b"\x03First\0Second" } else { b"\x00First/Second" }),
+                frame(b"TCON", if version == 4 { b"\x03Rock\0Pop" } else { b"\x00(17)(13)" }),
+                frame(b"TRCK", b"\x0003"),
+                frame(b"TPE2", b"\x00Band"),
+                frame(b"TALB", &utf16("\u{30a2}lbum")),
+                frame(b"TBPM", b"\x00128"),
+                frame(b"TKEY", b"\x00Am"),
+                frame(b"TSRC", b"\x00USABC1234567"),
+                frame(b"TXXX", b"\x00MOOD\0calm"),
+                frame(b"TXXX", b"\x00replaygain_track_gain\0-6.02 dB"),
+                frame(b"COMM", b"\x00eng\0A comment"),
+                frame(b"COMM", b"\x00engiTunNORM\0 00000A"),
+                frame(b"USLT", b"\x00eng\0Words of it"),
+                frame(b"POPM", b"me@x\0\xc4\0\0\0\x07"),
+                frame(b"PCNT", b"\0\0\0\x09"),
+                frame(b"UFID", b"http://musicbrainz.org\0abc"),
+                frame(b"WOAR", b"http://example.com/a"),
+                frame(b"WXXX", b"\x00shop\0http://example.com/b"),
+                frame(b"PRIV", b"me\0\x01\x02\xff"),
+                frame(b"GEOB", b"\x00a/b\0f\0d\0\x01\x02"),
+                frame(b"APIC", b"\x00image/png\0\x03cover\0\x89PNGdata"),
+                frame(b"APIC", b"\x00image/png\0\x04back\0\x89PNGmore"),
+                frame(b"SYLT", b"\x00eng\x02\x01\0Words\0\0\0\0\x01"),
+                frame(b"CHAP", &[&b"c1\0"[..], &[0; 8], &[0xff; 8], &frame(b"TIT2", b"\x00One")].concat()),
+                frame(b"CTOC", b"toc\0\x03\x01c1\0"),
+                frame(b"XYZQ", b"\x01\x02unknown"),
+            ];
+            list.push(if version == 4 { frame(b"TDRC", b"\x032001-05-03") } else { frame(b"TYER", b"\x002001") });
+            list.push(if version == 4 { frame(b"TIPL", b"\x03producer\0Him") } else { frame(b"TDAT", b"\x000305") });
+            let frames = list.concat();
+            let mut file = [&b"ID3"[..], &[version, 0, 0, 0, 0, (frames.len() >> 7) as u8, (frames.len() & 127) as u8], &frames].concat();
+            let mut audio = vec![0u8; 417];
+            audio[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0]);
+            file.extend(audio.repeat(50));
+            let after = saved(&format!("v{version}.mp3"), &file, |t| t[0] = "New".into());
+            let but_title = |f: &[u8]| id3(f).into_iter().filter(|f| !f.starts_with(b"TIT2")).collect::<Vec<_>>();
+            let (a, b) = (but_title(&file), but_title(&after));
+            let show = |v: &[Vec<u8>], w: &[Vec<u8>]| v.iter().filter(|f| !w.contains(f)).map(|f| String::from_utf8_lossy(f).into_owned()).collect::<Vec<_>>();
+            assert_eq!(after[3], version, "the tag's version");
+            assert!(a == b, "2.{version}: lost {:#?}\ninstead {:#?}", show(&a, &b), show(&b, &a));
+            assert!(after.ends_with(&audio.repeat(50)), "the music");
+        }
+    }
+
+    /// A save that breaks off leaves the file as it was, and nothing beside it.
+    #[test]
+    fn a_save_cut_short_leaves_the_song_alone() {
+        let dir = std::env::temp_dir().join(format!("gamp-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("a.mp3");
+        std::fs::write(&song, b"music").unwrap();
+        let half = |p: &std::path::Path| {
+            std::fs::write(p, b"mu").unwrap();
+            Err("the disk is full".to_owned())
+        };
+        assert!(in_a_copy(&song, half).is_err());
+        assert_eq!(std::fs::read(&song).unwrap(), b"music");
+        in_a_copy(&song, |p| std::fs::write(p, b"new").map_err(|e| e.to_string())).unwrap();
+        assert_eq!(std::fs::read(&song).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bytes behind each comment of a FLAC, in their order, and its other blocks.
+    fn flac(file: &[u8]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let (mut at, mut comments, mut blocks) = (4, Vec::new(), Vec::new());
+        loop {
+            let (kind, n) = (file[at] & 0x7f, u32::from_be_bytes([0, file[at + 1], file[at + 2], file[at + 3]]) as usize);
+            let (last, body) = (file[at] & 0x80 != 0, &file[at + 4..at + 4 + n]);
+            at += 4 + n;
+            match kind {
+                4 => {
+                    let word = |i: usize| u32::from_le_bytes(body[i..i + 4].try_into().unwrap()) as usize;
+                    let mut i = 4 + word(0) + 4;
+                    while i < n {
+                        comments.push(body[i + 4..i + 4 + word(i)].to_vec());
+                        i += 4 + word(i);
+                    }
+                }
+                1 => {}
+                _ => blocks.push([&[kind][..], body].concat()),
+            }
+            if last {
+                break;
+            }
+        }
+        comments.sort();
+        blocks.push(file[at..].to_vec());
+        (comments, blocks)
+    }
+
+    #[test]
+    fn every_other_flac_comment_survives_byte_for_byte() {
+        let list = [
+            "TITLE=Old", "ARTIST=First", "ARTIST=Second", "GENRE=Rock", "GENRE=Pop", "TRACKNUMBER=03", "TRACKTOTAL=09", "DATE=2001-05-03", "ALBUM ARTIST=Band", "ALBUMARTIST=Band",
+            "COMMENT=One", "COMMENT=Two", "DESCRIPTION=x", "MyOwnField=kept", "REPLAYGAIN_TRACK_GAIN=-6.02 dB", "MUSICBRAINZ_TRACKID=abc", "LYRICS=la\nla", "ISRC=US1", "PERFORMER=A", "PERFORMER=B", "DISCNUMBER=1/2",
+        ];
+        let make = |list: &[&str]| {
+            let mut body = [&4u32.to_le_bytes()[..], b"test", &(list.len() as u32).to_le_bytes()].concat();
+            list.iter().for_each(|c| body.extend([&(c.len() as u32).to_le_bytes()[..], c.as_bytes()].concat()));
+            let block = |kind: u8, body: &[u8]| [&[kind][..], &(body.len() as u32).to_be_bytes()[1..], body].concat();
+            // 44,100 Hz, two channels, 16 bits, 44,100 samples.
+            let info = [&[16, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0x0a, 0xc4, 0x42, 0xf0, 0, 0, 0xac, 0x44][..], &[0; 16]].concat();
+            let text = |t: &str| [&(t.len() as u32).to_be_bytes()[..], t.as_bytes()].concat();
+            let picture = [&3u32.to_be_bytes()[..], &text("image/png"), &text("cover"), &[0; 16], &text("PNGdata")].concat();
+            [&b"fLaC"[..], &block(0, &info), &block(2, b"appldata"), &block(3, &[7; 18]), &block(6, &picture), &block(0x84, &body), &[0xff, 0xf8, 1, 2, 3, 4]].concat()
+        };
+        let file = make(&list);
+        let after = flac(&saved("k.flac", &file, |t| t[0] = "New".into()));
+        let mut want = flac(&file);
+        want.0.retain(|c| c != b"TITLE=Old");
+        want.0.push(b"TITLE=New".to_vec());
+        want.0.sort();
+        let show = |v: &[Vec<u8>]| v.iter().map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>();
+        assert_eq!(show(&after.0), show(&want.0));
+        assert!(after.1 == want.1, "the other blocks and the music");
+        // A year typed over one in other letters.
+        let old = make(&["TITLE=Song", "DATE=平成元年"]);
+        assert!(show(&flac(&saved("y.flac", &old, |t| t[3] = "1989".into())).0).iter().any(|c| c.ends_with("=1989")));
+    }
+
+    /// Every entry of an M4A's tag, whole (without ffmpeg this test passes over itself).
+    #[test]
+    fn every_other_m4a_entry_survives_byte_for_byte() {
+        let path = std::env::temp_dir().join(format!("gamp-ff-{}.m4a", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", "-metadata", "title=Old", "-metadata", "artist=A", "-c:a", "aac"])
+            .arg(&path)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            return;
+        }
+        let atom = |kind: &[u8; 4], body: &[u8]| [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat();
+        let data = |kind: u32, body: &[u8]| atom(b"data", &[&kind.to_be_bytes()[..], &[0; 4], body].concat());
+        let own = |name: &str, v: &str| atom(b"----", &[atom(b"mean", b"\0\0\0\0com.apple.iTunes"), atom(b"name", &[&[0; 4], name.as_bytes()].concat()), data(1, v.as_bytes())].concat());
+        let list = [
+            atom(b"\xa9nam", &data(1, b"Old")),
+            atom(b"\xa9ART", &[data(1, b"First"), data(1, b"Second")].concat()),
+            atom(b"aART", &data(1, b"Band")),
+            atom(b"\xa9gen", &[data(1, b"Rock"), data(1, b"Pop")].concat()),
+            atom(b"\xa9day", &data(1, b"2001-05-03T07:00:00Z")),
+            atom(b"trkn", &data(0, &[0, 0, 0, 3, 0, 9, 0, 0])),
+            atom(b"disk", &data(0, &[0, 0, 0, 1, 0, 2])),
+            atom(b"cpil", &data(21, &[1])),
+            atom(b"tmpo", &data(21, &[0, 128])),
+            atom(b"covr", &[data(14, b"\x89PNGone"), data(13, b"\xff\xd8\xfftwo")].concat()),
+            atom(b"\xa9lyr", &data(1, b"la\nla")),
+            atom(b"soar", &data(1, b"First, The")),
+            own("iTunNORM", " 00000A"),
+            own("replaygain_track_gain", "-6.02 dB"),
+            own("MOOD", "calm"),
+        ];
+        // In place of ffmpeg's own list (the last thing in the file).
+        let mut file = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let at = |f: &[u8], k: &[u8]| f.windows(4).rposition(|w| w == k).unwrap() - 4;
+        let size = |f: &[u8], i: usize| u32::from_be_bytes(f[i..i + 4].try_into().unwrap());
+        let (ilst, new) = (at(&file, b"ilst"), atom(b"ilst", &list.concat()));
+        let grown = new.len() as i64 - i64::from(size(&file, ilst));
+        for k in [b"moov", b"udta", b"meta"] {
+            let i = at(&file, k);
+            let n = (i64::from(size(&file, i)) + grown) as u32;
+            file[i..i + 4].copy_from_slice(&n.to_be_bytes());
+        }
+        file.splice(ilst..ilst + size(&file, ilst) as usize, new);
+        let entries = |f: &[u8]| {
+            let i = at(f, b"ilst");
+            let (mut p, end, mut v) = (i + 8, i + size(f, i) as usize, Vec::new());
+            while p < end {
+                let n = size(f, p) as usize;
+                if &f[p + 4..p + 8] != b"\xa9nam" {
+                    v.push(String::from_utf8_lossy(&f[p..p + n]).into_owned());
+                }
+                p += n;
+            }
+            v.sort();
+            v
+        };
+        let after = saved("k.m4a", &file, |t| t[0] = "New".into());
+        assert_eq!(entries(&after), entries(&file));
+        assert!(after.windows(3).any(|w| w == b"New"));
     }
 }

@@ -152,7 +152,26 @@ fn fetch(shared: Shared, client: reqwest::blocking::Client, url: String, len: Op
             if resp.is_none() {
                 let from = if station { 0 } else { at };
                 match client.get(&url).header("Range", format!("bytes={from}-")).send() {
-                    Ok(r) if r.status().is_success() => resp = Some(r),
+                    Ok(mut r) if r.status().is_success() => {
+                        // The whole file, not the part: the way there is read and dropped.
+                        let mut left = if r.status() == reqwest::StatusCode::PARTIAL_CONTENT { 0 } else { from };
+                        while left > 0 {
+                            let n = chunk.len().min(left as usize);
+                            match r.read(&mut chunk[..n]) {
+                                Ok(n) if n > 0 => left -= n as u64,
+                                _ => break,
+                            }
+                            let b = lock.lock().unwrap();
+                            if b.closed || b.generation != generation {
+                                return;
+                            }
+                        }
+                        if left > 0 {
+                            got = Err("the connection ended early".into());
+                            continue;
+                        }
+                        resp = Some(r);
+                    }
                     Ok(r) => {
                         got = Err(r.status().to_string());
                         if r.status().is_client_error() {
@@ -432,5 +451,39 @@ mod tests {
         assert_eq!(super::ext_of("/media/spotify/abc.wav").as_deref(), Some("wav"));
         assert_eq!(super::ext_of("/media/remote/x/y?s=1&f=.flac").as_deref(), Some("flac"));
         assert_eq!(super::ext_of("/media/local/8f9e").as_deref(), None);
+    }
+}
+
+#[cfg(test)]
+mod whole_file_tests {
+    use super::*;
+    use std::io::Write;
+
+    /// A server that says it does ranges and then sends the whole file.
+    #[test]
+    fn a_whole_file_sent_for_a_part_is_not_taken_for_the_part() {
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/song.mp3", l.local_addr().unwrap());
+        let body = data.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    let mut c = c.unwrap();
+                    let _ = c.read(&mut [0u8; 2048]);
+                    let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                    let _ = c.write_all(&body);
+                });
+            }
+        });
+        let mut src = HttpSource::open(&url).unwrap();
+        let mut b = [0u8; 100];
+        src.read_exact(&mut b).unwrap();
+        src.seek(SeekFrom::Start(2_900_000)).unwrap();
+        match src.read_exact(&mut b) {
+            Ok(()) => assert!(b[..] == data[2_900_000..2_900_100], "after a seek to 2900000 came the bytes of place 0: {}", b[..] == data[..100]),
+            Err(e) => println!("an error is fine: {e}"),
+        }
     }
 }

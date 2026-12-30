@@ -277,6 +277,28 @@ pub fn data_dir() -> PathBuf {
     base.join("co.fillinthe.gamp")
 }
 
+/// `path` with its ending, put behind the whole name ("Best of Vol. 2"). The
+/// dialog didn't ask about that file, so it isn't one that is there.
+fn with_ending(path: PathBuf, ext: &str) -> PathBuf {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+        return path;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    (1..).map(|n| path.with_file_name(if n == 1 { format!("{name}.{ext}") } else { format!("{name} ({n}).{ext}") })).find(|p| !p.exists()).expect("a free name")
+}
+
+/// Keeps a file in `dir`: beside another of that name ("Name (2)"), never over
+/// it. The same one is already kept.
+fn keep(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    let _ = std::fs::create_dir_all(dir);
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let to = (1..1000).map(|n| dir.join(if n == 1 { name.to_owned() } else { format!("{stem} ({n}).{ext}") })).find(|p| !p.exists() || std::fs::read(p).is_ok_and(|b| b == bytes))?;
+    if !to.exists() {
+        gamp_core::store::write_beside(&to, bytes, false).ok()?;
+    }
+    Some(to)
+}
+
 impl App {
     pub fn new(output: OutputKind, backend: Option<crate::backend::Backend>) -> anyhow::Result<App> {
         // The data folder is normally opened by the backend; without one
@@ -620,6 +642,9 @@ impl App {
             Kind::Info => return if self.info.open { self.info_hide() } else { self.info_show_selected() },
             _ => return,
         };
+        if k == Kind::Library && !on {
+            (self.key_capture, self.key_clash) = (None, None);
+        }
         let before = self.rect(k);
         if let Some(w) = self.wins.get_mut(&k) {
             w.show(on);
@@ -899,7 +924,19 @@ impl App {
                     Ok(input)
                 })))
             }
-            None => Input::file(&entry.path).map_err(|e| e.to_string()),
+            // A network drive that hangs mustn't take the window along: asked on a
+            // thread of its own, and after a moment the engine waits for it instead.
+            None => {
+                let (path, (tx, rx)) = (entry.path.clone(), std::sync::mpsc::channel());
+                std::thread::spawn(move || tx.send(Input::file(&path)));
+                match rx.recv_timeout(Duration::from_millis(700)) {
+                    Ok(r) => r.map_err(|e| e.to_string()),
+                    Err(_) => {
+                        let path = entry.path.clone();
+                        Ok(Input::Later(Box::new(move || Ok(Input::file(&path)?))))
+                    }
+                }
+            }
         }
     }
 
@@ -968,6 +1005,14 @@ impl App {
             Err(e) => self.say_f("CAN'T OPEN: {}", &[&e]),
         }
         self.update_title();
+    }
+
+    /// Lines up what follows the current row, when something plays (else the
+    /// engine would take it for the song to play).
+    pub(crate) fn line_up(&mut self) {
+        if self.main.state != PlayState::Stopped || self.player.queued_track().is_some() {
+            self.queue_after(self.playlist.current);
+        }
     }
 
     pub(crate) fn queue_after(&mut self, index: usize) {
@@ -1145,7 +1190,7 @@ impl App {
             self.playlist.append(entries);
             self.sync_playlist();
             // Something new after the current track: line it up.
-            self.queue_after(self.playlist.current);
+            self.line_up();
         }
     }
 
@@ -1156,14 +1201,25 @@ impl App {
     pub(crate) fn listed_entry(l: playlist::Listed) -> Entry {
         match l {
             playlist::Listed::File(p) => Entry::read(&p),
-            playlist::Listed::Part { path, start, end } => {
+            playlist::Listed::Part { path, start, end, title } => {
                 let mut e = Entry::read(&path);
                 let file_len = e.duration;
                 e.duration = end.or(file_len).map(|x| x - start);
                 (e.start, e.end) = (start, end);
-                crate::longform::entries(&path).into_iter().find(|c| (c.start - start).abs() < 0.01).unwrap_or(e)
+                match title.split_once(" - ") {
+                    _ if title.is_empty() => {}
+                    Some((a, t)) => (e.artist, e.title) = (a.trim().to_owned(), t.trim().to_owned()),
+                    None => (e.artist, e.title) = (String::new(), title),
+                }
+                // One of its own chapters: that knows more.
+                let same = |a: Option<f64>, b: Option<f64>| match (a, b) {
+                    (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                crate::longform::entries(&path).into_iter().find(|c| same(Some(c.start), Some(start)) && same(c.end, end)).unwrap_or(e)
             }
             playlist::Listed::Link { url, title, duration } => {
+                let title = playlist::named(title);
                 let (media, live) = match gamp_core::sources::own_media_path(&url) {
                     Some(path) => (path.clone(), path.starts_with("/media/remote/radio/")),
                     None => gamp_core::sources::link_media_url(&url),
@@ -1187,21 +1243,15 @@ impl App {
         match result {
             Ok(s) => {
                 self.skin = s;
-                self.skin_path = path.as_ref().map(|p| {
-                    // Remember the kept copy in the skins folder.
-                    let kept = self.data_dir.join("skins").join(p.file_name().unwrap_or_default());
-                    if kept.exists() { kept } else { p.clone() }
-                });
-                // Keep it, so it is in the Skins menu next time.
-                if let Some(p) = &path {
+                // Kept, so it is in the Skins menu next time, and that copy remembered.
+                self.skin_path = path.map(|p| {
                     let dir = self.data_dir.join("skins");
-                    if !p.starts_with(&dir) && !p.starts_with(self.data_dir.join(crate::library::MUSEUM_DIR)) {
-                        let _ = std::fs::create_dir_all(&dir);
-                        if let Some(name) = p.file_name() {
-                            let _ = std::fs::copy(p, dir.join(name));
-                        }
+                    if p.starts_with(&dir) || p.starts_with(self.data_dir.join(crate::library::MUSEUM_DIR)) {
+                        return p;
                     }
-                }
+                    let name = p.file_name().unwrap_or_default().to_string_lossy();
+                    std::fs::read(&p).ok().and_then(|b| keep(&dir, &name, &b)).unwrap_or(p)
+                });
                 self.mark_all();
             }
             Err(e) => self.main.message = Some(tmf("NOT A SKIN: {}", &[&e])),
@@ -1279,7 +1329,7 @@ impl App {
         gamp_core::vault::forget();
         if std::fs::remove_dir_all(&self.data_dir).is_err() && self.data_dir.exists() {
             // Something held a file open: show the folder so it can go by hand.
-            crate::backend::open_in_browser(&format!("file://{}", self.data_dir.display()));
+            crate::backend::open_in_browser(&crate::media::file_url(&self.data_dir));
         }
         std::process::exit(0);
     }
@@ -1337,7 +1387,8 @@ impl App {
             State::Stopped => {
                 if self.playlist.entries.is_empty() {
                     self.pick_files(true);
-                } else if self.player.status().track.is_some() {
+                } else if self.player.status().track.is_some() && self.part_start() == 0.0 {
+                    // (Stopped, the engine is at the file's start: a part's is elsewhere.)
                     self.player.play();
                 } else {
                     self.load_current(true);
@@ -1364,6 +1415,11 @@ impl App {
 
     pub(crate) fn step(&mut self, forward: bool) {
         self.failed = 0;
+        // What is heard was taken off the list: the current row is the one after it.
+        let removed = self.player.status().track.is_some_and(|id| !self.old_news(id) && !self.ids.contains_key(&id));
+        if forward && removed && self.main.state != PlayState::Stopped {
+            return self.load_row(true, true);
+        }
         self.go(forward, self.main.state != PlayState::Stopped, true);
     }
 
@@ -1497,12 +1553,14 @@ impl App {
         self.main.shuffle = on;
         self.playlist.shuffle = on;
         self.playlist.reshuffle();
+        self.reordered();
         self.mark(Kind::Main);
     }
 
     fn set_repeat(&mut self, on: bool) {
         self.main.repeat = on;
         self.playlist.repeat = on;
+        self.reordered();
         self.mark(Kind::Main);
     }
 
@@ -1641,7 +1699,8 @@ impl App {
                 self.resume = None;
             }
         }
-        if state != PlayState::Stopped && s.track.is_some() && self.resume.is_none() {
+        let current = self.heard_part(&s).is_some_and(|(i, _)| i == self.playlist.current);
+        if state != PlayState::Stopped && current && self.resume.is_none() {
             if let Some(e) = self.playlist.current() {
                 self.heard = Some((self.playlist.current, e.path.clone(), e.url.clone(), self.seek_wait.map_or(s.position, |w| w.0)));
             }
@@ -1656,7 +1715,9 @@ impl App {
     /// what plays is told to scrobbling and Discord.
     fn long_tick(&mut self, s: &gamp_audio::Status) {
         let Some(e) = self.playlist.current().cloned() else { return };
-        let playing = s.state == State::Playing && s.track.is_some() && self.seek_wait.is_none();
+        // (Until the engine is at the row just picked, its place is another song's.)
+        let current = self.heard_part(s).is_some_and(|(i, _)| i == self.playlist.current);
+        let playing = s.state == State::Playing && current && self.seek_wait.is_none();
         if playing && e.end.is_some_and(|end| s.position >= end) {
             let runs_on = self.playlist.after(self.playlist.current).and_then(|n| self.playlist.entries.get(n)).is_some_and(|n| e.runs_into(n));
             if !runs_on {
@@ -1694,7 +1755,7 @@ impl App {
             self.player.unqueue();
             self.say("STOP AFTER THIS TRACK: ON");
         } else {
-            self.queue_after(self.playlist.current);
+            self.line_up();
             self.say("STOP AFTER THIS TRACK: OFF");
         }
     }
@@ -2243,7 +2304,6 @@ impl App {
         if delta == 0 {
             return;
         }
-        let current_path = self.playlist.current().map(Entry::key);
         let mut order: Vec<usize> = (0..n as usize).filter(|i| !self.pl.selected.contains(i)).collect();
         let insert_at = (lo + delta) as usize;
         let insert_at = insert_at.min(order.len());
@@ -2253,9 +2313,8 @@ impl App {
         let entries = std::mem::take(&mut self.playlist.entries);
         self.playlist.entries = order.iter().map(|i| entries[*i].clone()).collect();
         self.pl.selected = (insert_at..insert_at + sel.len()).collect();
-        if let Some(p) = current_path {
-            self.playlist.current = self.playlist.entries.iter().position(|e| e.key() == p).unwrap_or(0);
-        }
+        // (By its row: the same song can be there twice.)
+        self.playlist.current = order.iter().position(|i| *i == self.playlist.current).unwrap_or(0);
         self.playlist.reshuffle();
         self.reordered();
     }
@@ -2389,7 +2448,7 @@ impl App {
         }
         let mut p = i.id.strip_prefix("part\u{1f}")?.splitn(3, '\u{1f}');
         let (start, end, path) = (p.next()?.parse().ok()?, p.next()?.parse().ok(), p.next()?);
-        let e = Self::listed_entry(playlist::Listed::Part { path: path.into(), start, end });
+        let e = Self::listed_entry(playlist::Listed::Part { path: path.into(), start, end, title: String::new() });
         // The part's own name, not the whole file's.
         Some(Entry { title: i.title.clone(), artist: i.artist.clone(), ..e })
     }
@@ -2477,7 +2536,7 @@ impl App {
             Ok(()) => {
                 self.main.message = Some(tmf("HTML PLAYLIST: {} TRACKS", &[&self.playlist.entries.len()]));
                 if !cfg!(test) {
-                    crate::backend::open_in_browser(&format!("file://{}", path.display()));
+                    crate::backend::open_in_browser(&crate::media::file_url(&path));
                 }
             }
             Err(e) => self.main.message = Some(tmf("COULDN'T WRITE {}: {}", &[&path.display(), &e]).to_uppercase()),
@@ -2549,7 +2608,7 @@ impl App {
     }
 
     fn playlist_saved(&mut self, path: PathBuf) {
-        let path = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u8")) { path } else { path.with_extension("m3u8") };
+        let path = with_ending(path, "m3u8");
         match gamp_core::store::write_beside(&path, self.m3u().as_bytes(), false) {
             Ok(()) => self.say_f("SAVED PLAYLIST: {}", &[&path.file_stem().unwrap_or_default().to_string_lossy()]),
             Err(e) => self.say_f("CAN'T SAVE: {}", &[&e]),
@@ -2844,14 +2903,13 @@ impl App {
             return;
         };
         let dir = self.data_dir.join("presets");
-        let _ = std::fs::create_dir_all(&dir);
         let fallback = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         for (i, p) in presets.iter().enumerate() {
             let mut name: String = p.name.chars().map(|c| if r#"/\:*?"<>|"#.contains(c) || c.is_control() { '-' } else { c }).collect();
             if name.trim().is_empty() {
                 name = if presets.len() == 1 { fallback.clone() } else { format!("{fallback} {}", i + 1) };
             }
-            let _ = std::fs::write(dir.join(format!("{}.eqf", name.trim())), eqf::write(p));
+            keep(&dir, &format!("{}.eqf", name.trim()), &eqf::write(p));
         }
         self.use_preset(&first);
         if presets.len() == 1 { self.say_f("PRESET: {}", &[&first.name]) } else { self.say_f("ADDED {} PRESETS", &[&presets.len()]) }
@@ -2862,7 +2920,7 @@ impl App {
     }
 
     fn preset_saved(&mut self, path: PathBuf) {
-        let path = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("eqf")) { path } else { path.with_extension("eqf") };
+        let path = with_ending(path, "eqf");
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         match std::fs::write(&path, eqf::write(&eqf::Preset { name: name.clone(), preamp: self.eq.preamp, bands: self.eq.bands })) {
             Ok(()) => self.say_f("SAVED PRESET: {}", &[&name]),
@@ -3014,9 +3072,8 @@ impl App {
             "skin:surprise" => self.skin_fetch(None),
             "skin:keep" => {
                 if let Some(p) = self.skin_path.clone() {
-                    let dir = self.data_dir.join("skins");
-                    let kept = dir.join(p.file_name().unwrap_or_default());
-                    if std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(&p, &kept)).is_ok() {
+                    let name = p.file_name().unwrap_or_default().to_string_lossy();
+                    if let Some(kept) = std::fs::read(&p).ok().and_then(|b| keep(&self.data_dir.join("skins"), &name, &b)) {
                         self.skin_path = Some(kept);
                         self.say("SKIN KEPT IN THE SKINS MENU");
                     }
@@ -5218,5 +5275,302 @@ mod tests {
         let mut app = App::new(OutputKind::Null, None).unwrap();
         app.playlist.set(vec![Entry::remote("/media/x/1.mp3".into(), "Two\r\nlines".into(), String::new(), Some(5.0), false)]);
         assert_eq!(app.m3u().lines().count(), 3, "{}", app.m3u());
+    }
+
+    fn wait_for(app: &mut App, what: &str, secs: u64, f: impl Fn(&App) -> bool) {
+        let t = Instant::now();
+        while !f(app) {
+            assert!(t.elapsed() < Duration::from_secs(secs), "timed out: {what}; row {} {:?} at {}", app.playlist.current, app.main.state, app.main.elapsed);
+            std::thread::sleep(Duration::from_millis(10));
+            app.tick();
+        }
+    }
+
+    /// One 60 s file as three tracks of 20 s.
+    fn cue_album(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gamp-rows-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        tone(&dir.join("album.wav"), 60);
+        std::fs::write(dir.join("album.cue"), "FILE \"album.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 00:20:00\n  TRACK 03 AUDIO\n    TITLE \"Three\"\n    INDEX 01 00:40:00\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn shuffle_turned_on_while_playing_still_plays_every_song() {
+        let mut short = Vec::new();
+        for n in 0..6 {
+            let heard = changed(&format!("rows-shuf{n}"), |a| a.set_shuffle(true));
+            if heard.len() != 4 {
+                short.push(heard);
+            }
+        }
+        assert!(short.is_empty(), "lists of 4 that ended early: {short:?}");
+    }
+
+    #[test]
+    fn repeat_turned_on_during_the_last_song_repeats() {
+        let dir = songs("rows-repeat", 2, 3);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], true);
+        app.play_index(1);
+        wait_for(&mut app, "last song", 10, |a| a.main.state == PlayState::Playing && a.main.elapsed > 0.5);
+        assert_eq!(app.playlist.current, 1);
+        app.set_repeat(true);
+        let t = Instant::now();
+        while app.playlist.current == 1 && app.main.state == PlayState::Playing && t.elapsed() < Duration::from_secs(30) {
+            ticks(&mut app, 0.05);
+        }
+        ticks(&mut app, 0.5);
+        assert_eq!((app.playlist.current, app.main.state), (0, PlayState::Playing), "Repeat is on");
+    }
+
+    #[test]
+    fn repeat_turned_off_during_the_last_song_ends_there() {
+        let dir = songs("rows-repeat-off", 2, 3);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.set_repeat(true);
+        app.open_files(vec![dir.clone()], true);
+        app.play_index(1);
+        wait_for(&mut app, "last song", 10, |a| a.main.state == PlayState::Playing && a.main.elapsed > 0.5);
+        assert_eq!(app.playlist.current, 1);
+        app.set_repeat(false);
+        let t = Instant::now();
+        while app.playlist.current == 1 && app.main.state == PlayState::Playing && t.elapsed() < Duration::from_secs(30) {
+            ticks(&mut app, 0.05);
+        }
+        assert_eq!((app.main.state, app.playlist.current), (PlayState::Stopped, 1), "Repeat is off, and it went round");
+    }
+
+    #[test]
+    fn stop_then_play_stays_on_the_cue_track() {
+        let dir = cue_album("stopplay");
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.join("album.cue")], true);
+        app.play_index(2);
+        wait_for(&mut app, "track 3", 10, |a| a.main.state == PlayState::Playing && a.main.elapsed > 0.3 && a.main.elapsed < 5.0);
+        app.stop();
+        ticks(&mut app, 0.5);
+        app.play();
+        ticks(&mut app, 0.7);
+        let s = app.player.status();
+        assert!(s.position >= 40.0, "row {} is shown, and the file plays at {:.1} s (time shown: {:.1})", app.playlist.current + 1, s.position, app.main.elapsed);
+    }
+
+    #[test]
+    fn a_cue_track_reopens_where_it_was() {
+        let dir = cue_album("reopen");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.data_dir = data.clone();
+        app.open_files(vec![dir.join("album.cue")], true);
+        app.play_index(1);
+        wait_for(&mut app, "track 2", 10, |a| a.main.state == PlayState::Playing && a.main.elapsed > 0.3 && a.main.elapsed < 3.0);
+        app.seek(8.0);
+        wait_for(&mut app, "the seek", 10, |a| a.main.elapsed > 8.2 && a.main.elapsed < 12.0);
+        app.save_session();
+        let s: crate::session::Session = serde_json::from_slice(&std::fs::read(data.join("session.json")).unwrap()).unwrap();
+        assert!(s.position > 27.0, "8 s into a 20 s track (28 s in the file): the place saved is {}", s.position);
+    }
+
+    #[test]
+    fn picking_a_cue_track_from_far_into_another_song_plays_it() {
+        let dir = cue_album("jump");
+        let long = dir.join("long.wav");
+        tone(&long, 100);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![long, dir.join("album.cue")], true);
+        assert_eq!(app.playlist.entries.len(), 4);
+        // Shuffled as 1, 2, 4, 3 can come out: One isn't followed by Two.
+        app.playlist.entries.swap(2, 3);
+        app.reordered();
+        wait_for(&mut app, "the long one", 10, |a| a.main.state == PlayState::Playing && a.main.duration.is_some());
+        app.seek(90.0);
+        wait_for(&mut app, "the seek", 10, |a| a.main.elapsed > 90.1);
+        app.play_index(1);
+        app.tick(); // the same pass of the event loop
+        let after = app.playlist.current;
+        ticks(&mut app, 0.6);
+        assert_eq!((after, app.playlist.current), (1, 1), "row 2 was picked");
+    }
+
+    #[test]
+    fn removing_the_playing_song_before_a_cue_track_lets_it_play_out() {
+        let dir = cue_album("remove");
+        let long = dir.join("long.wav");
+        tone(&long, 100);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![long, dir.join("album.cue")], true);
+        app.playlist.entries.swap(2, 3);
+        app.reordered();
+        wait_for(&mut app, "the long one", 10, |a| a.main.state == PlayState::Playing && a.main.duration.is_some());
+        app.seek(90.0);
+        wait_for(&mut app, "the seek", 10, |a| a.main.elapsed > 90.1);
+        let id = app.player.status().track;
+        app.keep_only(BTreeSet::from([1, 2, 3]));
+        ticks(&mut app, 0.5);
+        assert_eq!(app.player.status().track, id, "the removed song plays to its end; now row {}", app.playlist.current);
+    }
+
+    #[test]
+    fn removing_the_playing_song_does_not_give_its_place_to_the_next() {
+        let dir = songs("rows-heard", 3, 30);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.data_dir = dir.join("data");
+        app.open_files(vec![dir.clone()], true);
+        wait_for(&mut app, "playing", 10, |a| a.main.state == PlayState::Playing && a.main.duration.is_some());
+        app.seek(20.0);
+        wait_for(&mut app, "the seek", 10, |a| a.main.elapsed > 20.1);
+        app.keep_only(BTreeSet::from([1, 2]));
+        ticks(&mut app, 0.3);
+        app.save_session();
+        let s: crate::session::Session = serde_json::from_slice(&std::fs::read(app.data_dir.join("session.json")).unwrap()).unwrap();
+        assert_eq!((s.current, s.position), (0, 0.0), "song 2 was never heard");
+    }
+
+    #[test]
+    fn next_after_removing_the_playing_song_goes_to_the_next_song() {
+        let dir = songs("rows-rmnext", 4, 20);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], true);
+        wait_for(&mut app, "playing", 10, |a| a.main.state == PlayState::Playing && a.main.duration.is_some());
+        app.keep_only(BTreeSet::from([1, 2, 3]));
+        ticks(&mut app, 0.2);
+        app.step(true);
+        assert_eq!(app.playlist.current().unwrap().title, "02 Song 1");
+    }
+
+    #[test]
+    fn adding_songs_while_nothing_plays_stays_silent() {
+        let dir = songs("rows-add", 3, 5);
+        // As after a start with a saved list and no place in it.
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.playlist.set(vec![Entry::read(&dir.join("01 Song 0.wav")), Entry::read(&dir.join("02 Song 1.wav"))]);
+        app.sync_playlist();
+        ticks(&mut app, 0.2);
+        assert_eq!(app.main.state, PlayState::Stopped);
+        app.open_files(vec![dir.join("03 Song 2.wav")], false);
+        ticks(&mut app, 0.7);
+        assert_eq!(app.main.state, PlayState::Stopped, "adding a song started row {}", app.playlist.current + 1);
+    }
+
+    #[test]
+    fn stop_after_off_while_stopped_stays_silent() {
+        let dir = songs("rows-stopafter", 3, 5);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.playlist.set((0..3).map(|i| Entry::read(&dir.join(format!("0{} Song {i}.wav", i + 1)))).collect());
+        app.sync_playlist();
+        app.toggle_stop_after();
+        app.toggle_stop_after();
+        ticks(&mut app, 0.7);
+        assert_eq!(app.main.state, PlayState::Stopped, "Ctrl+V twice started row {}", app.playlist.current + 1);
+    }
+
+    #[test]
+    fn a_song_listed_twice_keeps_its_row_when_others_move() {
+        let dir = songs("rows-twice", 3, 5);
+        let e = |i: usize| Entry::read(&dir.join(format!("0{} Song {i}.wav", i + 1)));
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.playlist.set(vec![e(0), e(1), e(0), e(2), e(1)]);
+        app.playlist.current = 2;
+        app.pl.selected = BTreeSet::from([4]);
+        app.move_selection(-1);
+        assert_eq!(app.playlist.current, 2, "the second copy plays, and row 5 moved up one");
+    }
+
+    #[test]
+    fn two_playlist_names_with_a_dot_stay_two_playlists() {
+        let dir = std::env::temp_dir().join(format!("gamp-rows-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        for n in ["Best of Vol. 1", "Best of Vol. 2"] {
+            app.playlist.set(vec![Entry { path: format!("/{n}.mp3").into(), title: n.into(), ..Default::default() }]);
+            app.playlist_saved(dir.join(n));
+        }
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["Best of Vol. 1.m3u8", "Best of Vol. 2.m3u8"]);
+    }
+
+    #[test]
+    fn a_skin_opened_from_downloads_is_there_next_time() {
+        let dir = std::env::temp_dir().join(format!("gamp-rows-skin-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Downloads")).unwrap();
+        let from = dir.join("Downloads/mine.wsz");
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/skins/gamp-classic.wsz"), &from).unwrap();
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.data_dir = dir.join("data");
+        app.load_skin(Some(from.clone()));
+        assert!(app.data_dir.join("skins/mine.wsz").exists());
+        app.save_session();
+        std::fs::remove_file(&from).unwrap();
+        let mut again = App::new(OutputKind::Null, None).unwrap();
+        again.data_dir = app.data_dir.clone();
+        again.load_session();
+        assert!(again.skin_path.is_some(), "the copy is in the skins folder, and the skin is gone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_skin_opened_by_another_way_to_it_is_not_emptied() {
+        let dir = std::env::temp_dir().join(format!("gamp-rows-skin3-{}", std::process::id()));
+        let classic = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/skins/gamp-classic.wsz");
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.data_dir = dir.join("data");
+        std::fs::create_dir_all(app.data_dir.join("skins")).unwrap();
+        std::fs::copy(classic, app.data_dir.join("skins/base.wsz")).unwrap();
+        std::os::unix::fs::symlink(app.data_dir.join("skins"), dir.join("link")).unwrap();
+        app.load_skin(Some(dir.join("link/base.wsz")));
+        assert!(std::fs::metadata(app.data_dir.join("skins/base.wsz")).unwrap().len() > 0, "0 bytes left");
+    }
+
+    #[test]
+    fn leaving_the_shortcut_page_gives_the_keys_back() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.keys_open();
+        app.lib_form_action("keys:set:help");
+        assert!(app.key_capture.is_some());
+        // Never mind: the library is closed.
+        app.toggle_window(Kind::Library);
+        app.key(Kind::Main, &Key::Character("r".into()), Some("r"));
+        app.key(Kind::Main, &Key::Character("r".into()), Some("r"));
+        app.key(Kind::Main, &Key::Character("r".into()), Some("r"));
+        assert!(app.main.repeat, "R is Repeat; pressed three times, nothing. Still waiting for a key: {:?}", app.key_capture);
+    }
+
+    #[test]
+    fn file_info_saves_to_its_own_row() {
+        let dir = songs("rows-info", 3, 1);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.clone()], false);
+        app.info_show(Some(0));
+        app.sort_playlist(playlist::Sort::Reverse);
+        app.info.view.fields[0].1.value = "New name".into();
+        app.info_save();
+        assert_eq!(app.info.view.status, "Saved");
+        let rows: Vec<_> = app.playlist.entries.iter().map(|e| (e.path.file_stem().unwrap().to_string_lossy().into_owned(), e.title.clone())).collect();
+        assert_eq!(rows[0].1, "03 Song 2", "{rows:?}");
+        assert_eq!(rows[2].1, "New name", "{rows:?}");
+    }
+
+    /// A file on a drive that doesn't answer, played by a pipe nobody writes to.
+    #[cfg(unix)]
+    #[test]
+    fn a_drive_that_does_not_answer_does_not_hold_the_window() {
+        let dir = songs("rows-fifo", 1, 5);
+        let fifo = dir.join("02 stuck.wav");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (a, b) = (dir.join("01 Song 0.wav"), fifo.clone());
+        std::thread::spawn(move || {
+            let mut app = App::new(OutputKind::Null, None).unwrap();
+            app.playlist.set(vec![Entry::read(&a), Entry { path: b, title: "stuck".into(), ..Default::default() }]);
+            app.play_index(0); // lines up row 2
+            let _ = tx.send(());
+        });
+        let r = rx.recv_timeout(Duration::from_secs(5));
+        // Let it go.
+        let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+        assert!(r.is_ok(), "Play on row 1 did not return in 5 s: the window thread waits in open() of row 2");
     }
 }

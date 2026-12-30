@@ -13,7 +13,7 @@ async fn directory(path: &str) -> Result<Value, ApiError> {
     let mut last = None;
     for base in SERVERS {
         match client().get(format!("{base}{path}")).timeout(std::time::Duration::from_secs(10)).send().await {
-            Ok(r) if r.status().is_success() => return r.json().await.map_err(|e| bad_gateway(format!("Radio directory: {e}"))),
+            Ok(r) if r.status().is_success() => return crate::http::json(r).await.map_err(|e| bad_gateway(format!("Radio directory: {e}"))),
             Ok(r) => last = Some(bad_gateway(format!("The radio directory answered {}", r.status()))),
             Err(e) => last = Some(unreachable("the radio directory", e)),
         }
@@ -85,7 +85,10 @@ async fn from_url(url: &str) -> Result<Listing, ApiError> {
     let path = lower.split(['?', '#']).next().unwrap_or("");
     let mut urls = vec![url.to_owned()];
     if path.ends_with(".pls") || path.ends_with(".m3u") {
-        let body = client().get(url).send().await.map_err(|e| unreachable("that address", e))?.text().await.map_err(|e| unreachable("that address", e))?;
+        let res = client().get(url).send().await.map_err(|e| unreachable("that address", e))?;
+        // (Behind such a name can be the stream itself.)
+        let body = crate::http::read_up_to(res, 1 << 20).await.map_err(|e| bad_gateway(format!("That playlist can't be read: {e}")))?;
+        let body = String::from_utf8_lossy(&body);
         urls = playlist_entries(&body);
         if urls.is_empty() {
             return Err(bad_gateway("That playlist lists no streams"));

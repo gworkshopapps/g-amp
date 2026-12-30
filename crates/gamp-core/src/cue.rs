@@ -23,9 +23,11 @@ pub fn read(cue_path: &Path) -> anyhow::Result<Vec<CueTrack>> {
     Ok(parse(cue_path, &decode(&bytes)))
 }
 
-/// UTF-8 (BOM or not), else Windows-1252, which is what most older rippers wrote.
+/// UTF-8 or UTF-16 by its mark, UTF-8 without one, else Windows-1252, which is what most older rippers wrote.
 fn decode(bytes: &[u8]) -> String {
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    if let Some((marked, _)) = encoding_rs::Encoding::for_bom(bytes) {
+        return marked.decode(bytes).0.into_owned();
+    }
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),
         Err(_) => bytes.iter().map(|&b| cp1252(b)).collect(),

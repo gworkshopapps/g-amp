@@ -20,10 +20,12 @@ pub struct Source {
     pub search: bool,
     /// Needs connecting in Settings first.
     pub needs_setup: bool,
+    /// A Synology's name that may be a QuickConnect ID (see `synology::maybe_quickconnect`).
+    pub ask: Option<String>,
 }
 
 pub async fn sources() -> Vec<Source> {
-    let mut out = vec![Source { id: "local".into(), name: "Local Media".into(), group: "local".into(), roots: vec![("audio".into(), "Audio".into()), ("books".into(), "Audiobooks".into())], search: false, needs_setup: false }];
+    let mut out = vec![Source { id: "local".into(), name: "Local Media".into(), group: "local".into(), roots: vec![("audio".into(), "Audio".into()), ("books".into(), "Audiobooks".into())], search: false, needs_setup: false, ask: None }];
     for v in sources::list().await.as_array().cloned().unwrap_or_default() {
         out.push(Source {
             id: s(&v["id"]),
@@ -32,11 +34,12 @@ pub async fn sources() -> Vec<Source> {
             roots: arr(&v["roots"]).iter().map(|r| (s(&r["id"]), s(&r["title"]))).collect(),
             search: v["search"] == true,
             needs_setup: false,
+            ask: v["maybeQuickconnect"].as_str().map(str::to_owned),
         });
     }
     // Dropbox, Google Drive and OneDrive, through their desktop apps' folders.
     for f in crate::cloud::folders() {
-        out.push(Source { id: f.id, name: f.name, group: "network".into(), roots: vec![("files".into(), "Files".into())], search: false, needs_setup: false });
+        out.push(Source { id: f.id, name: f.name, group: "network".into(), roots: vec![("files".into(), "Files".into())], search: false, needs_setup: false, ask: None });
     }
     let sc = !crate::store::config().await.soundcloud_profile.is_empty();
     out.push(Source {
@@ -46,7 +49,7 @@ pub async fn sources() -> Vec<Source> {
         roots: if sc { vec![("likes".into(), "Likes".into()), ("playlists".into(), "Playlists".into())] } else { vec![] },
         // Links and search work without an account.
         search: true,
-        needs_setup: !sc,
+        needs_setup: !sc, ask: None,
     });
     let sp = spotify::connected().await;
     out.push(Source {
@@ -55,7 +58,7 @@ pub async fn sources() -> Vec<Source> {
         group: "spotify".into(),
         roots: if sp { vec![("liked".into(), "Liked Songs".into()), ("playlists".into(), "Playlists".into())] } else { vec![] },
         search: sp,
-        needs_setup: !sp,
+        needs_setup: !sp, ask: None,
     });
     out.push(Source {
         id: "skins".into(),
@@ -63,7 +66,7 @@ pub async fn sources() -> Vec<Source> {
         group: "skins".into(),
         roots: vec![("popular".into(), "Most popular".into())],
         search: true,
-        needs_setup: false,
+        needs_setup: false, ask: None,
     });
     out
 }

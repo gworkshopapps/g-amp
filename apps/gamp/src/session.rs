@@ -101,6 +101,11 @@ fn name(k: Kind) -> &'static str {
 
 const FILE: &str = "session.json";
 
+/// A window size no larger than any screen, whatever a damaged file says.
+fn sane((w, h): (u32, u32)) -> (u32, u32) {
+    (w.min(8192), h.min(8192))
+}
+
 impl App {
     /// Something was clicked, typed or asked: saved a second later, together
     /// with whatever follows within that second.
@@ -245,13 +250,13 @@ impl App {
         };
         (self.main.shade, self.eq.shade, self.pl.shade) = s.shade;
         if s.playlist_size.0 > 0 {
-            (self.pl.width, self.pl.height) = s.playlist_size;
+            (self.pl.width, self.pl.height) = sane(s.playlist_size);
         }
         if s.library_size.0 > 0 {
-            (self.lib.view.width, self.lib.view.height) = s.library_size;
+            (self.lib.view.width, self.lib.view.height) = sane(s.library_size);
         }
         if s.vis_size.0 > 0 {
-            (self.drop.width, self.drop.height) = s.vis_size;
+            (self.drop.width, self.drop.height) = sane(s.vis_size);
         }
         self.drop.engine.select(s.vis_preset, true);
         self.drop.engine.auto = !s.vis_hold;
@@ -266,8 +271,8 @@ impl App {
                 path: t.path.clone().unwrap_or_default(),
                 url: t.url.clone(),
                 live: t.live,
-                artist: t.artist.clone(),
-                title: t.title.clone(),
+                artist: if t.url.is_some() { crate::playlist::named(t.artist.clone()) } else { t.artist.clone() },
+                title: if t.url.is_some() { crate::playlist::named(t.title.clone()) } else { t.title.clone() },
                 duration: t.duration,
                 start: t.start,
                 end: t.end,
@@ -303,7 +308,7 @@ impl App {
         let Some(e) = self.playlist.current().filter(|e| !e.live) else { return 0.0 };
         let this = |r: &&(usize, PathBuf, Option<String>, f64)| r.0 == self.playlist.current && r.1 == e.path && r.2 == e.url;
         let at = self.resume.as_ref().filter(this).or(self.heard.as_ref().filter(this)).map_or(0.0, |r| r.3);
-        if e.duration.is_some_and(|d| at > d - 5.0) { 0.0 } else { at }
+        if e.duration.is_some_and(|d| at - e.start > d - 5.0) { 0.0 } else { at }
     }
 
     /// Puts the windows where they were (if that's still on a screen).

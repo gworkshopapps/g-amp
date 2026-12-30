@@ -155,7 +155,7 @@ fn nero(b: &[u8]) -> Vec<Chapter> {
 /// tref/chap, one sample per chapter.
 fn chapter_track<R: Read + Seek>(r: &mut R, moov: &[u8]) -> Vec<Chapter> {
     let traks: Vec<&[u8]> = boxes(moov).filter(|(k, _)| k == b"trak").map(|(_, b)| b).collect();
-    let ids: Vec<u32> = traks
+    let ids: std::collections::HashSet<u32> = traks
         .iter()
         .filter_map(|t| find(t, &[b"tref", b"chap"]))
         .flat_map(|c| c.as_chunks::<4>().0.iter().map(|&x| u32::from_be_bytes(x)))

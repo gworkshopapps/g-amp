@@ -30,8 +30,7 @@ async fn call(acc: &Account, method: &str, params: &[(&str, &str)]) -> Result<Va
         .await
         .map_err(|e| unreachable(&acc.name, e))?;
     let status = res.status();
-    let body: Value = res
-        .json()
+    let body: Value = crate::http::json(res)
         .await
         .map_err(|_| bad_gateway(format!("{} didn't answer like a Subsonic server ({status}). Check the address.", acc.name)))?;
     let r = &body["subsonic-response"];

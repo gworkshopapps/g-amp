@@ -126,6 +126,26 @@ pub mod secret {
     }
 }
 
+/// The same for an address: sealed when a password is in it (http://ann:secret@nas).
+pub mod address {
+    pub fn has_password(url: &str) -> bool {
+        url::Url::parse(url).is_ok_and(|u| u.password().is_some())
+    }
+    pub fn serialize<S: serde::Serializer>(v: &str, s: S) -> Result<S::Ok, S::Error> {
+        if has_password(v) { s.serialize_str(&super::seal(v)) } else { s.serialize_str(v) }
+    }
+    pub use super::secret::deserialize;
+    /// And for several.
+    pub mod list {
+        pub fn serialize<S: serde::Serializer>(v: &[String], s: S) -> Result<S::Ok, S::Error> {
+            s.collect_seq(v.iter().map(|u| if super::has_password(u) { crate::vault::seal(u) } else { u.clone() }))
+        }
+        pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+            <Vec<String> as serde::Deserialize>::deserialize(d).map(|v| v.into_iter().map(crate::vault::open).collect())
+        }
+    }
+}
+
 static IN_USE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Only the real program asks for this, at its start: tests, and runs with a

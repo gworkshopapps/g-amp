@@ -121,7 +121,7 @@ pub fn id3_len(head: &[u8]) -> u64 {
 }
 
 async fn measure(url: String) -> Result<(String, u64, u64), ApiError> {
-    let res = client().get(&url).header(header::RANGE, "bytes=0-9").send().await?;
+    let res = client().get(&url).header(header::RANGE, "bytes=0-9").send().await.map_err(|e| unreachable("SoundCloud", e))?;
     if !res.status().is_success() {
         return Err(err(StatusCode::BAD_GATEWAY, format!("segment answered {}", res.status())));
     }
@@ -132,7 +132,7 @@ async fn measure(url: String) -> Result<(String, u64, u64), ApiError> {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.rsplit('/').next())
         .and_then(|v| v.parse::<u64>().ok());
-    let head = res.bytes().await?;
+    let head = res.bytes().await.map_err(|e| unreachable("SoundCloud", e))?;
     let total = if partial { total_from_range.unwrap_or(head.len() as u64) } else { head.len() as u64 };
     Ok((url, id3_len(&head), total))
 }
@@ -176,7 +176,7 @@ async fn pieces(urn: &str) -> Result<(Vec<(String, f64)>, &'static str), ApiErro
     if !hls {
         return Ok((vec![(url, 0.0)], mime));
     }
-    let list = client().get(&url).send().await?.text().await?;
+    let list = crate::http::text(client().get(&url).send().await.map_err(|e| unreachable("SoundCloud", e))?).await?;
     Ok((segment_list(&url, &list), mime))
 }
 
@@ -324,6 +324,10 @@ fn async_stream(urn: String, plan: Plan, begins: f64, pieces: Vec<(usize, u64, u
             if res.status() == StatusCode::OK {
                 // No ranges upstream: the whole piece came; its part is cut out.
                 let bytes = res.bytes().await.ok()?;
+                // (Shorter than it should be: the song ends here.)
+                if from as usize >= bytes.len() {
+                    return None;
+                }
                 let bytes = bytes.slice(from as usize..(to as usize + 1).min(bytes.len()));
                 return Some((Ok(bytes), st));
             }
@@ -414,5 +418,14 @@ mod tests {
             segment_uris("https://cdn.example/a/list.m3u8?sig=1", body),
             vec!["https://cdn.example/a/seg0.mp3".to_owned(), "https://cdn.example/x/seg1.mp3".to_owned()]
         );
+    }
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    #[tokio::test]
+    async fn soundcloud_errors_do_not_show_the_signed_address() {
+        let said = super::measure("http://127.0.0.1:9/x.m4s?Signature=SECRET".into()).await.err().unwrap().1;
+        assert!(!said.contains("SECRET"), "{said}");
     }
 }

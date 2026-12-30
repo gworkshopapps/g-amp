@@ -44,7 +44,7 @@ pub async fn login_url(forward: &str) -> Result<String, ApiError> {
         .send()
         .await
         .map_err(|e| unreachable("plex.tv", e))?;
-    let body: Value = res.json().await.map_err(|e| bad_gateway(format!("plex.tv: {e}")))?;
+    let body: Value = crate::http::json(res).await.map_err(|e| bad_gateway(format!("plex.tv: {e}")))?;
     let (id, code) = (body["id"].as_u64().unwrap_or(0), s(&body["code"]));
     if code.is_empty() {
         return Err(bad_gateway("plex.tv didn't start a sign-in"));
@@ -75,7 +75,7 @@ pub async fn finish_login(state: &str) -> Result<usize, ApiError> {
             .send()
             .await
             .map_err(|e| unreachable("plex.tv", e))?;
-        let body: Value = res.json().await.unwrap_or_default();
+        let body: Value = crate::http::json(res).await.unwrap_or_default();
         token = s(&body["authToken"]);
         if !token.is_empty() {
             break;
@@ -89,7 +89,7 @@ pub async fn finish_login(state: &str) -> Result<usize, ApiError> {
         .send()
         .await
         .map_err(|e| unreachable("plex.tv", e))?;
-    let resources: Value = res.json().await.map_err(|e| bad_gateway(format!("plex.tv: {e}")))?;
+    let resources: Value = crate::http::json(res).await.map_err(|e| bad_gateway(format!("plex.tv: {e}")))?;
     let existing = accounts().await;
     let mut added = 0;
     for r in arr(&resources).iter().filter(|r| s(&r["provides"]).split(',').any(|p| p == "server")) {
@@ -135,7 +135,7 @@ pub async fn connect_manual(acc: &mut Account) -> Result<(), ApiError> {
 
 /// Finds an address that answers right now. The token stays out of it (this
 /// page needs none): away from home, a home address can be someone else's.
-async fn pick(acc: &mut Account) -> Result<(), ApiError> {
+pub(super) async fn pick(acc: &mut Account) -> Result<(), ApiError> {
     for url in acc.alt_urls.clone() {
         let req = plex_headers(acc.http().get(format!("{url}/identity")), "").timeout(Duration::from_secs(4));
         if matches!(req.send().await, Ok(r) if r.status().is_success()) {
@@ -163,7 +163,7 @@ async fn get(acc: &Account, path: &str) -> Result<Value, ApiError> {
         Err(e) => return Err(unreachable(&acc.name, e)),
     };
     match res.status() {
-        s if s.is_success() => res.json().await.map_err(|e| bad_gateway(format!("{}: unexpected answer ({e})", acc.name))),
+        s if s.is_success() => crate::http::json(res).await.map_err(|e| bad_gateway(format!("{}: unexpected answer ({e})", acc.name))),
         StatusCode::UNAUTHORIZED => Err(bad_gateway(format!("{} refused the sign-in. Sign in with Plex again in Settings.", acc.name))),
         s => Err(bad_gateway(format!("{} answered {s}", acc.name))),
     }

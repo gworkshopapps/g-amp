@@ -71,7 +71,7 @@ pub async fn login_url(redirect: &str) -> Result<String, ApiError> {
 async fn token(params: &[(&str, &str)]) -> Result<Value, ApiError> {
     let res = client().post("https://api.dropboxapi.com/oauth2/token").form(params).send().await.map_err(|e| unreachable("Dropbox", e))?;
     let status = res.status();
-    let body: Value = res.json().await.unwrap_or_default();
+    let body: Value = crate::http::json(res).await.unwrap_or_default();
     if !status.is_success() {
         let why = body["error_description"].as_str().or(body["error"].as_str()).unwrap_or("unknown error");
         return Err(bad_gateway(format!("Dropbox sign-in failed: {why}")));
@@ -129,7 +129,7 @@ async fn rpc(acc: &Account, endpoint: &str, arg: Value) -> Result<Value, ApiErro
         .await
         .map_err(|e| unreachable("Dropbox", e))?;
     let status = res.status();
-    let body: Value = res.json().await.unwrap_or_default();
+    let body: Value = crate::http::json(res).await.unwrap_or_default();
     if status.is_success() {
         return Ok(body);
     }
@@ -179,15 +179,31 @@ pub async fn search(acc: &Account, q: &str) -> Result<Listing, ApiError> {
 }
 
 pub async fn media(acc: &Account, path: &str) -> Result<Upstream, ApiError> {
-    let cached = links().lock().unwrap().get(path).filter(|(_, at)| at.elapsed() < Duration::from_secs(3 * 3600)).map(|(l, _)| l.clone());
+    let key = format!("{}{path}", acc.id);
+    let cached = links().lock().unwrap().get(&key).filter(|(_, at)| at.elapsed() < Duration::from_secs(3 * 3600)).map(|(l, _)| l.clone());
     let link = match cached {
         Some(l) => l,
         None => {
             let r = rpc(acc, "files/get_temporary_link", json!({ "path": path })).await?;
             let l = s(&r["link"]);
-            links().lock().unwrap().insert(path.to_owned(), (l.clone(), Instant::now()));
+            links().lock().unwrap().insert(key, (l.clone(), Instant::now()));
             l
         }
     };
     Ok(Upstream::get(link))
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::*;
+    /// Two Dropbox accounts, a file of the same path in both.
+    #[tokio::test]
+    async fn each_dropbox_account_plays_its_own_file() {
+        links().lock().unwrap().insert("dropbox-first/music/a.mp3".into(), ("https://first-accounts-file".into(), Instant::now()));
+        let second = Account { id: "dropbox-second".into(), ..Default::default() };
+        // (Without the mix-up it would ask for a token: no key here, so an error.)
+        store::init(std::env::temp_dir().join(format!("gamp-core-links-{}", std::process::id())), None);
+        let got = media(&second, "/music/a.mp3").await.ok().map(|u| u.url);
+        assert_eq!(got, None);
+    }
 }

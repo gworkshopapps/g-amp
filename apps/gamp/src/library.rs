@@ -57,7 +57,7 @@ impl Page {
 const KINDS: &[(&str, &str, &str)] = &[
     ("jellyfin", "Jellyfin or Emby", "http://nas:8096"),
     ("subsonic", "Navidrome / Subsonic", "http://nas:4533"),
-    ("synology", "Synology Audio Station", "QuickConnect ID, or http://diskstation:5000"),
+    ("synology", "Synology Audio Station", "mynas.quickconnect.to, or http://diskstation:5000"),
     ("webdav", "WebDAV / Nextcloud", "https://nas:5006/music"),
     ("plex", "Plex (address and token)", "http://nas:32400"),
 ];
@@ -404,6 +404,8 @@ impl App {
         if from_tree {
             self.lib.trail.clear();
         }
+        // (No longer waiting for a shortcut's key: it would take the next one anywhere.)
+        (self.key_capture, self.key_clash) = (None, None);
         self.lib.page = page.clone();
         self.lib.view.table.selected.clear();
         self.lib.view.table.top = 0;
@@ -810,7 +812,7 @@ impl App {
         if enqueue && !self.playlist.entries.is_empty() {
             self.playlist.append(entries);
             self.sync_playlist();
-            self.queue_after(self.playlist.current);
+            self.line_up();
         } else if enqueue {
             // Added to an empty list: ready, not playing.
             self.playlist.set(entries);
@@ -1266,6 +1268,9 @@ impl App {
         for s in self.lib.sources.iter().filter(|s| s.group == "network" && !s.id.starts_with("dlna-") && !s.id.starts_with("dropbox-") && !s.id.starts_with("cloud-")) {
             // Its password goes with it: asked once more, on the same button.
             let sure = self.lib.sure.as_deref() == Some(s.id.as_str());
+            if let Some(name) = &s.ask {
+                f.push(W::Item { id: format!("srv:qc:{}", s.id), label: tf("Is “{}” your QuickConnect ID? Gamp signs in there only if you say so.", &[name]), button: "Yes, it's mine".into() });
+            }
             f.push(W::Item { id: format!("srv:rm:{}", s.id), label: s.name.clone(), button: if sure { "Really remove?" } else { "Remove" }.into() });
         }
         f.push(W::Row(vec![W::button("plex:signin", "Sign in with Plex"), W::Text("Adds every Plex server on your account.".into())]));
@@ -1278,6 +1283,7 @@ impl App {
         }
         f.push(W::Row(vec![W::button("srv:kind", &tf("Type: {} ›", &[&t(klabel)])), self.field("srv_name")]));
         f.push(W::Row(vec![self.field("srv_url")]));
+        f.push(W::Text("Best with https:// if the server has it. With http://, nothing proves that it's yours that answers.".into()));
         if kid == "synology" {
             f.push(W::Row(vec![self.field("srv_user"), self.field("srv_pass"), self.field("srv_otp")]));
         } else if kid == "plex" {
@@ -1376,6 +1382,8 @@ impl App {
             return b.note("Loading…");
         };
         b.post("/api/config", json!({ "folders": f }), true);
+        // (Another may follow before the answer: the whole list goes each time.)
+        self.lib.config["folders"] = json!(f);
         b.post("/api/library/rescan", json!({}), false);
         b.scan_status();
     }
@@ -1442,8 +1450,12 @@ impl App {
                 if let Some(i) = other.strip_prefix("folder:rm:").and_then(|i| i.parse::<usize>().ok()) {
                     let f: Vec<String> = folders.iter().enumerate().filter(|(n, _)| *n != i).map(|(_, p)| p.clone()).collect();
                     b.post("/api/config", json!({ "folders": f }), true);
+                    self.lib.config["folders"] = json!(f);
                 } else if let Some(sid) = other.strip_prefix("srv:rm:") {
                     b.delete_account(sid.to_owned());
+                } else if let Some(sid) = other.strip_prefix("srv:qc:") {
+                    b.is_quickconnect(sid.to_owned());
+                    b.note("Connecting…");
                 } else if let Some(text) = other.strip_prefix("copy:") {
                     crate::clipboard::set(text);
                     b.note("Copied");
@@ -1459,7 +1471,7 @@ mod tests {
     #[test]
     fn recent_searches_sit_under_search_and_run_again() {
         let mut app = App::new(OutputKind::Null, None).unwrap();
-        app.lib.sources = vec![Source { id: "soundcloud".into(), name: "SoundCloud".into(), group: String::new(), roots: Vec::new(), search: true, needs_setup: false }];
+        app.lib.sources = vec![Source { id: "soundcloud".into(), name: "SoundCloud".into(), group: String::new(), roots: Vec::new(), search: true, needs_setup: false, ask: None }];
         app.lib_open(Page::Search { sid: "soundcloud".into(), title: "SoundCloud › Search".into() }, true);
         for q in ["deep house", "bluebird", "Deep House", "a", "b", "c", "d"] {
             app.lib.view.search.value = q.into();
@@ -1505,7 +1517,7 @@ mod tests {
     #[test]
     fn a_server_is_not_removed_by_one_click() {
         let mut app = App::new(OutputKind::Null, None).unwrap();
-        let nas = |id: &str| Source { id: id.into(), name: id.into(), group: "network".into(), roots: Vec::new(), search: false, needs_setup: false };
+        let nas = |id: &str| Source { id: id.into(), name: id.into(), group: "network".into(), roots: Vec::new(), search: false, needs_setup: false, ask: None };
         app.lib.sources = vec![nas("webdav-1"), nas("webdav-2")];
         app.lib_open(Page::Settings, true);
         let asks = |a: &mut App| {
@@ -1544,7 +1556,7 @@ mod tests {
     #[test]
     fn a_failed_sign_in_keeps_the_form() {
         let mut app = App::new(OutputKind::Null, None).unwrap();
-        let src = |id: &str, group: &str| Source { id: id.into(), name: id.into(), group: group.into(), roots: Vec::new(), search: false, needs_setup: false };
+        let src = |id: &str, group: &str| Source { id: id.into(), name: id.into(), group: group.into(), roots: Vec::new(), search: false, needs_setup: false, ask: None };
         app.lib_reply(Reply::Sources(vec![src("radio", "internet")]));
         app.lib_open(Page::Settings, true);
         for (id, v) in [("srv_url", "nas:4533"), ("srv_user", "ann"), ("srv_pass", "hunter2")] {

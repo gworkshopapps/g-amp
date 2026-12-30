@@ -87,7 +87,7 @@ pub fn pick_asset(names: &[String]) -> Option<usize> {
         if cfg!(target_arch = "aarch64") { &["macos.dmg", "apple-silicon.dmg", "aarch64.dmg"] } else { &["macos.dmg", "intel.dmg", "x64.dmg"] }
     } else if cfg!(windows) {
         &["setup.exe", ".msi"]
-    } else if std::env::var_os("APPIMAGE").is_some() {
+    } else if this_appimage().is_some() {
         &[".appimage"]
     } else if cfg!(target_arch = "aarch64") {
         &["arm64.deb"]
@@ -238,11 +238,12 @@ fn private_dir() -> std::io::Result<PathBuf> {
 /// Whatever happens, Gamp opens again: the new one, or the old one,
 /// which then sees the update didn't take and opens the download page.
 const MAC: &str = r#"while kill -0 "$GAMP_PID" 2>/dev/null; do sleep 0.3; done
-rm -rf "$GAMP_APP.old"
-# Only once the old app is safely aside is anything at its place touched.
-if mv "$GAMP_APP" "$GAMP_APP.old"; then
-  if cp -R "$GAMP_FILE" "$GAMP_APP"; then rm -rf "$GAMP_APP.old" "$GAMP_FILE"; else rm -rf "$GAMP_APP"; mv "$GAMP_APP.old" "$GAMP_APP"; fi
+rm -rf "$GAMP_APP.old" "$GAMP_APP.new"
+# Copied whole beside the old one first, which takes a while: cut short, Gamp is as it was.
+if cp -R "$GAMP_FILE" "$GAMP_APP.new" && mv "$GAMP_APP" "$GAMP_APP.old"; then
+  if mv "$GAMP_APP.new" "$GAMP_APP"; then rm -rf "$GAMP_APP.old" "$GAMP_FILE"; else mv "$GAMP_APP.old" "$GAMP_APP"; fi
 fi
+rm -rf "$GAMP_APP.new"
 open "$GAMP_APP""#;
 
 /// What macOS must find in a new Gamp.app: our bundle id, signed with our
@@ -293,6 +294,16 @@ fn sh(script: &str) -> std::process::Command {
     let mut c = std::process::Command::new("sh");
     c.arg("-c").arg(script);
     c
+}
+
+/// The AppImage this program runs from. (A terminal that is one itself hands
+/// its own APPIMAGE on to what is started in it: Gamp from the .deb, say.)
+fn this_appimage() -> Option<PathBuf> {
+    appimage(std::env::var_os("APPIMAGE")?.into(), std::env::var_os("APPDIR")?.into(), &std::env::current_exe().ok()?)
+}
+
+fn appimage(image: PathBuf, mounted: PathBuf, exe: &Path) -> Option<PathBuf> {
+    exe.starts_with(mounted.canonicalize().unwrap_or(mounted)).then_some(image)
 }
 
 /// The .app this program runs from (macOS), or None when run loose.
@@ -454,7 +465,9 @@ impl App {
         std::thread::spawn(move || {
             let got = private_dir().map_err(|e| e.to_string()).and_then(|dir| {
                 let file = dir.join(&name);
-                download(&url, &r.sha256, &file, &tx).map(|_| file)
+                download(&url, &r.sha256, &file, &tx).map(|_| file).inspect_err(|_| {
+                    let _ = std::fs::remove_dir_all(&dir);
+                })
             });
             let got = got.map_err(Msg::Failed).and_then(|file| {
                 if !cfg!(target_os = "macos") {
@@ -486,7 +499,7 @@ impl App {
             #[cfg(windows)]
             std::os::windows::process::CommandExt::creation_flags(&mut shell, 0x0800_0000);
             std::env::current_exe().and_then(|exe| finish(shell, file, &exe)).map(|_| ()).map_err(|e| e.to_string())
-        } else if let Some(image) = std::env::var_os("APPIMAGE").filter(|_| file.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage"))) {
+        } else if let Some(image) = this_appimage().filter(|_| file.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage"))) {
             finish(sh(APPIMAGE), file, Path::new(&image)).map(|_| ()).map_err(|e| e.to_string())
         } else {
             // A .deb needs the system's installer (and your password).
@@ -794,5 +807,58 @@ mod tests {
         assert!(can_write_beside(&dir.join("Gamp.app")));
         assert!(!can_write_beside(Path::new("/System/Gamp.app")));
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// Killed while the new app is copied (log out, shut down, power cut): something must be there to open.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_update_cut_off_half_way_leaves_a_whole_app() {
+        let dir = private_dir().unwrap();
+        let (new, app) = (dir.join("new.app"), dir.join("Gamp.app"));
+        for (d, what) in [(&new, "new"), (&app, "old")] {
+            std::fs::create_dir(d).unwrap();
+            for f in ["a", "b", "c"] {
+                std::fs::write(d.join(f), what).unwrap();
+            }
+        }
+        // `cp` as it is after one file of three: the copy is made slowly, so the script can be stopped during it.
+        let script = format!("cp() {{ mkdir \"$3\"; /bin/cp \"$2/a\" \"$3/a\"; sleep 20; }}\n{}", MAC.replace("kill -0", "false").replace("open ", "true "));
+        let mut sh = finish(sh(&script), &new, &app).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        sh.kill().unwrap();
+        let _ = sh.wait();
+        let there: Vec<_> = ["a", "b", "c"].iter().filter(|f| app.join(f).exists()).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(there.len(), 3, "Gamp.app holds only {there:?}");
+    }
+
+    /// APPIMAGE belongs to whatever AppImage started us (a terminal, an editor), not always to Gamp.
+    #[test]
+    fn another_programs_appimage_is_not_ours() {
+        let of = |exe: &str| appimage("/home/ann/Some.AppImage".into(), "/tmp/.mount_SomeAb".into(), Path::new(exe));
+        assert_eq!(of("/tmp/.mount_SomeAb/usr/bin/gamp"), Some("/home/ann/Some.AppImage".into()));
+        assert_eq!(of("/usr/bin/gamp"), None);
+    }
+
+    /// A failed download leaves nothing behind.
+    #[test]
+    fn a_failed_download_is_cleaned_up() {
+        let data = vec![7u8; 3_000_000];
+        let (url, _) = server(data, &[], &[]);
+        let mut app = App::new(gamp_audio::OutputKind::Null, None).unwrap();
+        app.update = Some(Release { version: "9.0.0".into(), page: String::new(), asset: Some(("Gamp.dmg".into(), url)), sha256: "00".into(), notes: String::new(), urgent: false });
+        app.update_install();
+        // (Read here, not by update_poll, which would open the browser.)
+        let rx = app.update_rx.take().unwrap();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                Msg::Progress(_) => {}
+                Msg::Failed(e) => break assert_eq!(e, "the download is damaged"),
+                _ => panic!("not expected"),
+            }
+        }
+        let mine = format!("gamp-update-{}-", std::process::id());
+        let left: Vec<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&mine)).filter_map(|e| std::fs::metadata(e.path().join("Gamp.dmg")).ok()).map(|m| m.len()).collect();
+        assert!(left.is_empty(), "left in the temporary folder: {left:?} bytes");
     }
 }

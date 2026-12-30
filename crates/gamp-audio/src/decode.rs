@@ -6,14 +6,15 @@ use crossbeam_channel::Receiver;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
 
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::{Hint, Probe};
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream, ReadOnlySource};
 use symphonia::core::meta::{MetadataOptions, StandardTag, Tag};
-use symphonia::core::units::Time;
+use symphonia::core::packet::Packet;
+use symphonia::core::units::{Time, TimeBase};
 
 /// Symphonia's own decoders plus Opus (libopus) and WavPack.
 fn codecs() -> &'static CodecRegistry {
@@ -44,6 +45,8 @@ pub type Reopen = std::sync::Arc<dyn Fn(f64) -> anyhow::Result<Input> + Send + S
 
 /// Something to play.
 pub enum Input {
+    /// A file on this computer.
+    File(std::path::PathBuf),
     /// A file or stream to decode. `ext` ("mp3", "flac"...) helps detection;
     /// `duration` is used when the file doesn't say (fragmented MP4).
     /// `fragmented`: a fragmented MP4 stream (SoundCloud's AAC). Opened as
@@ -64,9 +67,8 @@ pub enum Input {
 
 impl Input {
     pub fn file(path: &std::path::Path) -> std::io::Result<Input> {
-        let file = std::fs::File::open(path)?;
-        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase());
-        Ok(Input::Media { source: Box::new(file), ext, duration: None, fragmented: false, start: 0.0, reopen: None })
+        std::fs::File::open(path)?;
+        Ok(Input::File(path.into()))
     }
 
     /// An endless or unseekable stream (radio).
@@ -97,6 +99,7 @@ pub struct Media {
     /// Read to the end (see `seek`).
     ended: bool,
     decoder: Box<dyn AudioDecoder>,
+    params: AudioCodecParameters,
     track: u32,
     info: Format,
     buf: Vec<f32>,
@@ -114,6 +117,84 @@ impl Media {
     fn reader(&mut self) -> &mut Box<dyn FormatReader> {
         self.format.as_mut().expect("reader")
     }
+
+    /// Reads the file again from its start.
+    fn from_the_start(&mut self) -> anyhow::Result<()> {
+        let mut mss = self.format.take().expect("reader").into_inner();
+        std::io::Seek::seek(&mut mss, std::io::SeekFrom::Start(0))?;
+        let mut hint = Hint::new();
+        if let Some(e) = self.ext.as_deref() {
+            hint.with_extension(e);
+        }
+        self.format = Some(probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())?);
+        self.next_stream()
+    }
+
+    fn is_mpeg(&mut self) -> bool {
+        matches!(self.reader().format_info().short_name, "mp1" | "mp2" | "mp3")
+    }
+
+    /// A new stream began in the middle (Ogg radio does that at every title):
+    /// its own track, and a decoder for it.
+    fn next_stream(&mut self) -> anyhow::Result<()> {
+        let (track, params) = audio_track(self.reader().as_ref())?;
+        self.decoder = codecs().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
+        (self.track, self.params, self.skip) = (track, params, 0);
+        Ok(())
+    }
+
+    /// An MP3's stated length can be short: two files joined say the first
+    /// one's, and without a header it's guessed from the beginning. Symphonia
+    /// cuts everything after it down to nothing; only the encoder's padding is
+    /// to be cut.
+    fn trust_no_end(&mut self, packet: &mut Packet) {
+        if packet.trim_end.get() == 0 || !self.is_mpeg() {
+            return;
+        }
+        let track = &self.reader().tracks()[0];
+        let end = track.num_frames.unwrap_or(0) + u64::from(track.padding.unwrap_or(0));
+        if packet.pts.get() >= end as i64 {
+            packet.trim_end = Default::default();
+        }
+    }
+}
+
+fn audio_track(format: &dyn FormatReader) -> anyhow::Result<(u32, AudioCodecParameters)> {
+    let found = format.tracks().iter().find_map(|t| Some((t.id, t.codec_params.as_ref()?.audio()?.clone())));
+    found.ok_or_else(|| anyhow::anyhow!("no audio in this file"))
+}
+
+/// Where an MP3's first frame should be, and whether its header's length
+/// covers the file. None: there is no such header.
+fn xing(file: &mut std::fs::File) -> Option<(u64, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut h = [0u8; 10];
+    file.read_exact(&mut h).ok()?;
+    let start = if &h[..3] == b"ID3" { 10 + h[6..].iter().fold(0u64, |n, b| n << 7 | u64::from(b & 0x7f)) } else { 0 };
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut f = Vec::new();
+    file.take(256).read_to_end(&mut f).ok()?;
+    let at = f.windows(4).take(60).position(|w| w == b"Xing" || w == b"Info")?;
+    let word = |n: usize| f.get(at + n..at + n + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let bytes = word(4).filter(|flags| flags & 3 == 3).and_then(|_| word(12)).map(u64::from);
+    let len = file.metadata().ok()?.len().saturating_sub(start);
+    Some((start, bytes.is_some_and(|b| len <= b + b / 50 + 1024)))
+}
+
+/// An MP3's length in seconds, counted frame by frame without decoding.
+/// ponytail: a second at most (a slow network drive), then what it says is taken.
+fn counted(path: &std::path::Path) -> Option<f64> {
+    let source = PastTag::wrap(Box::new(std::fs::File::open(path).ok()?));
+    let Source::Media(mut m) = Source::open(Input::stream(source, Some("mp3".into()))).ok()? else { return None };
+    // (To where the last one ends: they are all as long.)
+    let (since, mut last, mut end) = (std::time::Instant::now(), 0, 0);
+    while let Ok(Some(p)) = m.reader().next_packet() {
+        (end, last) = (2 * p.pts.get() - last, p.pts.get());
+        if since.elapsed().as_secs() >= 1 {
+            return None;
+        }
+    }
+    Some(end as f64 / f64::from(m.info.rate))
 }
 
 pub struct Pcm {
@@ -224,6 +305,38 @@ impl Source {
     pub fn open(input: Input) -> anyhow::Result<Source> {
         match input {
             Input::Later(open) => Source::open(open()?),
+            Input::File(path) => {
+                let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+                let media = |source, duration, fragmented| Input::Media { source, ext: ext.clone(), duration, fragmented, start: 0.0, reopen: None };
+                let mut plain = Source::open(media(Box::new(std::fs::File::open(&path)?), None, false))?;
+                let Source::Media(m) = &mut plain else { return Ok(plain) };
+                if !m.is_mpeg() {
+                    return Ok(plain);
+                }
+                let header = xing(&mut std::fs::File::open(&path)?);
+                if header.is_some_and(|(_, covers)| covers) {
+                    return Ok(plain);
+                }
+                let (Some(real), told) = (counted(&path), m.info.duration.unwrap_or(0.0)) else { return Ok(plain) };
+                if (real - told).abs() < 0.5 + told / 100.0 {
+                    return Ok(plain);
+                }
+                // Opened again so that the reader has no wrong end of its own:
+                // from just inside the header's frame (it goes on to the next),
+                // or, without one, as if it couldn't seek, when it doesn't guess.
+                let mut file: Box<dyn MediaSource> = Box::new(std::fs::File::open(&path)?);
+                file = match header {
+                    Some((start, _)) => {
+                        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(start + 4))?;
+                        Box::new(PastTag { inner: file, base: start + 4 })
+                    }
+                    None => PastTag::wrap(file),
+                };
+                let gain = m.gain;
+                let Ok(Source::Media(mut m)) = Source::open(media(file, Some(real), true)) else { return Ok(plain) };
+                m.gain = gain;
+                Ok(Source::Media(m))
+            }
             Input::Pcm { rate, channels, duration, chunks, seek } => Ok(Source::Pcm(Pcm {
                 chunks,
                 info: Format { rate, channels, duration, kbps: Some(rate * channels as u32 * 16 / 1000), seekable: seek.is_some() },
@@ -256,12 +369,8 @@ impl Source {
                     m.pop();
                 }
                 let gain = replay_gain(&tags);
-                let track = format
-                    .tracks()
-                    .iter()
-                    .find(|t| t.codec_params.as_ref().and_then(|p| p.audio()).is_some())
-                    .ok_or_else(|| anyhow::anyhow!("no audio in this file"))?;
-                let params = track.codec_params.as_ref().and_then(|p| p.audio()).cloned().ok_or_else(|| anyhow::anyhow!("no audio in this file"))?;
+                let (id, params) = audio_track(format.as_ref())?;
+                let track = format.tracks().iter().find(|t| t.id == id).expect("just found");
                 let decoder = codecs().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
                 let rate = believable(params.sample_rate.unwrap_or(44100))?;
                 let exact = track.time_base.zip(track.duration).and_then(|(tb, d)| tb.calc_duration(d)).map(|t| t.as_secs_f64());
@@ -282,8 +391,7 @@ impl Source {
                     kbps,
                     seekable: seekable && duration.is_some(),
                 };
-                let track = track.id;
-                Ok(Source::Media(Media { track, format: Some(format), ext, ended: false, decoder, info, buf: Vec::new(), skip: 0, gain, start, reopen }))
+                Ok(Source::Media(Media { track: id, params, format: Some(format), ext, ended: false, decoder, info, buf: Vec::new(), skip: 0, gain, start, reopen }))
             }
         }
     }
@@ -308,7 +416,8 @@ impl Source {
                 Err(_) => Ok(None),
             },
             Source::Media(m) => loop {
-                let packet = match m.reader().next_packet() {
+                anyhow::ensure!(m.format.is_some(), "the file couldn't be read again");
+                let mut packet = match m.reader().next_packet() {
                     Ok(Some(p)) => p,
                     Ok(None) => {
                         m.ended = true;
@@ -319,7 +428,7 @@ impl Source {
                         return Ok(None);
                     }
                     Err(SymError::ResetRequired) => {
-                        m.decoder.reset();
+                        m.next_stream()?;
                         continue;
                     }
                     Err(e) => return Err(e.into()),
@@ -327,15 +436,24 @@ impl Source {
                 if packet.track_id != m.track {
                     continue;
                 }
-                let decoded = match m.decoder.decode(&packet) {
-                    Ok(d) => d,
+                m.trust_no_end(&mut packet);
+                let mut went = m.decoder.decode(&packet).map(|_| ());
+                // From mono to stereo or to another rate in the middle (an advert in
+                // a podcast): symphonia's MP3 decoder stays with what it began with.
+                if matches!(went, Err(SymError::DecodeError(why)) if why.contains("signal spec")) {
+                    m.decoder = codecs().make_audio_decoder(&m.params, &AudioDecoderOptions::default())?;
+                    went = m.decoder.decode(&packet).map(|_| ());
+                }
+                match went {
+                    Ok(()) => {}
                     // A damaged frame: skip it, as players do.
                     Err(SymError::DecodeError(_)) => {
                         DAMAGED.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
                     Err(e) => return Err(e.into()),
-                };
+                }
+                let decoded = m.decoder.last_decoded();
                 if decoded.frames() == 0 {
                     continue;
                 }
@@ -379,6 +497,7 @@ impl Source {
                 if !m.info.seekable {
                     anyhow::bail!("this stream can't seek");
                 }
+                anyhow::ensure!(m.format.is_some(), "the file couldn't be read again");
                 let secs = secs.max(0.0);
                 if let Some(reopen) = m.reopen.clone() {
                     // A file beginning near there: a short way to walk.
@@ -392,7 +511,7 @@ impl Source {
                         let target = if absolute { secs } else { (secs - n.start).max(0.0) };
                         let to = n.reader().seek(SeekMode::Accurate, SeekTo::Time { time: time(target), track_id: Some(track) })?;
                         n.decoder.reset();
-                        n.skip = short(&to);
+                        n.skip = short(&to, tb, n.info.rate);
                         log::debug!("reopened at {:.1}s (first packet {:?}s, {}): seek to {target:.1}s landed {} frames short", n.start, first, if absolute { "absolute" } else { "relative" }, n.skip);
                         n.info = m.info.clone();
                         n.reopen = Some(reopen);
@@ -400,16 +519,11 @@ impl Source {
                         return Ok(());
                     }
                 }
-                // MP4 and CAF readers can't seek once they've read to the end:
-                // the file is read again from its start first.
-                if std::mem::take(&mut m.ended) {
-                    let mut mss = m.format.take().expect("reader").into_inner();
-                    std::io::Seek::seek(&mut mss, std::io::SeekFrom::Start(0))?;
-                    let mut hint = Hint::new();
-                    if let Some(e) = m.ext.as_deref() {
-                        hint.with_extension(e);
-                    }
-                    m.format = Some(probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())?);
+                // MP4 and CAF readers can't seek once they've read to the end, and WebM's
+                // keeps what it had read for the old place.
+                let webm = m.reader().format_info().short_name == "matroska";
+                if std::mem::take(&mut m.ended) && !m.is_mpeg() || webm {
+                    m.from_the_start()?;
                 }
                 let track = m.track;
                 let at = || SeekTo::Time { time: time(secs), track_id: Some(track) };
@@ -418,16 +532,27 @@ impl Source {
                 // a picture between frames), which playing passes over. It has read past
                 // it, so asking again goes on from there.
                 // ponytail: 10,000 such places in one seek, then it's an error as before.
-                let mpeg = matches!(m.reader().format_info().short_name, "mp1" | "mp2" | "mp3");
+                let mpeg = m.is_mpeg();
                 for _ in 0..10_000 {
                     if !mpeg || !matches!(to, Err(SymError::DecodeError(_) | SymError::Unsupported(_))) {
                         break;
                     }
                     to = m.reader().seek(SeekMode::Accurate, at());
                 }
-                let to = to?;
+                let mut to = to?;
+                // WebM's lands up to a cluster past it: from further back, then.
+                let wanted = to.required_ts;
+                for back in [6.0, 20.0, 60.0, f64::MAX] {
+                    if to.actual_ts <= wanted {
+                        break;
+                    }
+                    m.from_the_start()?;
+                    to = m.reader().seek(SeekMode::Accurate, SeekTo::Time { time: time(secs - back), track_id: Some(track) })?;
+                }
+                to.required_ts = wanted;
+                let tb = m.reader().tracks().iter().find(|t| t.id == track).and_then(|t| t.time_base);
                 m.decoder.reset();
-                m.skip = short(&to);
+                m.skip = short(&to, tb, m.info.rate);
                 Ok(())
             }
         }
@@ -435,9 +560,9 @@ impl Source {
 }
 
 /// A damaged file can claim any sample rate: 0 has no way to be converted, and
-/// billions would take minutes and gigabytes. The highest real ones are DSD's.
+/// millions take minutes and gigabytes to convert. The highest real ones are 768,000.
 fn believable(rate: u32) -> anyhow::Result<u32> {
-    anyhow::ensure!((100..=12_288_000).contains(&rate), "malformed file: a sample rate of {rate} Hz");
+    anyhow::ensure!((100..=1_536_000).contains(&rate), "malformed file: a sample rate of {rate} Hz");
     Ok(rate)
 }
 
@@ -456,8 +581,13 @@ fn time(secs: f64) -> Time {
 }
 
 /// Frames between where a seek landed and where it was asked to go.
-fn short(to: &symphonia::core::formats::SeekedTo) -> u64 {
-    to.required_ts.get().saturating_sub(to.actual_ts.get()).max(0) as u64
+/// (Timestamps count frames in most files, milliseconds in WebM and MKV.)
+fn short(to: &symphonia::core::formats::SeekedTo, tb: Option<TimeBase>, rate: u32) -> u64 {
+    let ticks = to.required_ts.get().saturating_sub(to.actual_ts.get()).max(0) as u64;
+    match tb {
+        Some(tb) if tb.numer.get() != 1 || tb.denom.get() != rate => (ticks as f64 * f64::from(tb.numer.get()) / f64::from(tb.denom.get()) * f64::from(rate)).round() as u64,
+        _ => ticks,
+    }
 }
 
 /// ReplayGain: 0 off, 1 track, 2 album (track when a file has no album
@@ -512,10 +642,12 @@ pub fn to_stereo(samples: &[f32], channels: usize, out: &mut Vec<f32>) {
         0 => {}
         1 => out.extend(samples.iter().flat_map(|s| [*s, *s])),
         2 => out.extend_from_slice(samples),
+        // Front and back, left and right.
+        4 => out.extend(samples.chunks_exact(4).flat_map(|f| [f[0] + f[2] * 0.7071, f[1] + f[3] * 0.7071])),
         n => {
-            // L, R, and (5.1 and up) a share of the centre.
+            // L, R, and a share of the centre.
             for f in samples.chunks_exact(n) {
-                let c = if n >= 3 { f[2] * 0.7071 } else { 0.0 };
+                let c = f[2] * 0.7071;
                 out.push(f[0] + c);
                 out.push(f[1] + c);
             }

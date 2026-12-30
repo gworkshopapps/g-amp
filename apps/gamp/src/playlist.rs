@@ -45,7 +45,8 @@ impl Entry {
 
     /// A track from the library's sources.
     pub fn remote(url: String, title: String, artist: String, duration: Option<f64>, live: bool) -> Entry {
-        Entry { url: Some(url), title, artist, duration, live, ..Default::default() }
+        // (As a title, an address goes to Discord, scrobbles and saved lists: its password mustn't.)
+        Entry { url: Some(url), title: named(title), artist: named(artist), duration, live, ..Default::default() }
     }
 
     /// The same track (for keeping a place in the queue).
@@ -118,7 +119,18 @@ pub enum Listed {
     /// A stream or web address, with what the playlist says about it.
     Link { url: String, title: String, duration: Option<f64> },
     /// Part of a file (Gamp's own `#EXTGAMP-PART:start,end` line before it).
-    Part { path: PathBuf, start: f64, end: Option<f64> },
+    Part { path: PathBuf, start: f64, end: Option<f64>, title: String },
+}
+
+/// A web address as a name for what is behind it: the file's, or the host's.
+/// Never what else can be in one (a password, a key). Other names stay.
+pub fn named(title: String) -> String {
+    let Some(u) = title.contains("://").then(|| reqwest::Url::parse(title.trim()).ok()).flatten().filter(|u| u.has_host()) else { return title };
+    let file = u.path().rsplit('/').next().map(unpercent).filter(|f| is_audio(Path::new(f)));
+    match file {
+        Some(f) => Path::new(&f).file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+        None => u.host_str().unwrap_or_default().to_owned(),
+    }
 }
 
 /// The playlist files Gamp opens.
@@ -179,12 +191,13 @@ fn listed(place: &str, base: &Path, title: String, duration: Option<f64>) -> Opt
 fn find(place: &str, base: &Path) -> PathBuf {
     let p = PathBuf::from(place);
     let p = if p.is_absolute() { p } else { base.join(p) };
-    if p.exists() {
+    // (No system knows a path as long as that.)
+    if p.exists() || place.len() > 4096 {
         return p;
     }
     let parts: Vec<&str> = place.split(['\\', '/']).filter(|s| !s.is_empty() && !s.ends_with(':')).collect();
     let under = |dir: &Path, from: usize| parts[from..].iter().fold(dir.to_path_buf(), |d, s| d.join(s));
-    let found = base.ancestors().take(3).flat_map(|dir| (0..parts.len()).map(move |i| (dir, i))).map(|(dir, i)| under(dir, i)).find(|c| c.exists());
+    let found = base.ancestors().take(3).flat_map(|dir| (parts.len().saturating_sub(16)..parts.len()).map(move |i| (dir, i))).map(|(dir, i)| under(dir, i)).find(|c| c.exists());
     // Not found: on a Mac, "Band\Song.mp3" is still shown as Song, not as one odd file name.
     found.unwrap_or(if place.contains('\\') && !cfg!(windows) { under(base, 0) } else { p })
 }
@@ -266,9 +279,10 @@ fn parse_m3u(text: &str, base: &Path) -> Vec<Listed> {
             let (a, b) = range.split_once(',').unwrap_or((range, ""));
             part = secs(a).map(|a| (a, secs(b)));
         } else if !l.starts_with('#') {
-            let item = listed(l, base, std::mem::take(&mut title), duration.take());
+            let title = std::mem::take(&mut title);
+            let item = listed(l, base, title.clone(), duration.take());
             out.extend(match (item, part.take()) {
-                (Some(Listed::File(path)), Some((start, end))) => Some(Listed::Part { path, start, end }),
+                (Some(Listed::File(path)), Some((start, end))) => Some(Listed::Part { path, start, end, title }),
                 (item, _) => item,
             });
         }
@@ -402,24 +416,26 @@ impl Playlist {
 
     /// Reorders the list; the playing track keeps playing (its index moves).
     pub fn sort(&mut self, how: Sort) {
-        let current = self.current().map(Entry::key);
         let name = |e: &Entry| match &e.url {
             Some(_) => e.display(),
             None => e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         };
+        // (With their old rows: the same song can be there twice.)
+        let mut rows: Vec<(usize, Entry)> = std::mem::take(&mut self.entries).into_iter().enumerate().collect();
         match how {
-            Sort::Title => self.entries.sort_by_cached_key(|e| e.display().to_lowercase()),
-            Sort::Filename => self.entries.sort_by_cached_key(|e| name(e).to_lowercase()),
-            Sort::Path => self.entries.sort_by_cached_key(|e| e.key().to_lowercase()),
-            Sort::Reverse => self.entries.reverse(),
+            Sort::Title => rows.sort_by_cached_key(|(_, e)| e.display().to_lowercase()),
+            Sort::Filename => rows.sort_by_cached_key(|(_, e)| name(e).to_lowercase()),
+            Sort::Path => rows.sort_by_cached_key(|(_, e)| e.key().to_lowercase()),
+            Sort::Reverse => rows.reverse(),
             Sort::Random => {
                 let mut seed = seed_now();
-                for i in (1..self.entries.len()).rev() {
-                    self.entries.swap(i, (xorshift(&mut seed) % (i as u64 + 1)) as usize);
+                for i in (1..rows.len()).rev() {
+                    rows.swap(i, (xorshift(&mut seed) % (i as u64 + 1)) as usize);
                 }
             }
         }
-        self.current = current.and_then(|p| self.entries.iter().position(|e| e.key() == p)).unwrap_or(0);
+        self.current = rows.iter().position(|(was, _)| *was == self.current).unwrap_or(0);
+        self.entries = rows.into_iter().map(|(_, e)| e).collect();
         self.reshuffle();
     }
 
@@ -671,5 +687,90 @@ mod html_tests {
             }
             assert_eq!(seen.len(), 10);
         }
+    }
+}
+
+#[cfg(test)]
+mod saved_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_path_in_a_playlist_opens_at_once() {
+        let t = std::time::Instant::now();
+        for n in [1_000, 100_000] {
+            assert_eq!(parse_m3u(&("a/".repeat(n) + "x.mp3"), Path::new("/nowhere/in/particular")).len(), 1);
+        }
+        assert!(t.elapsed().as_secs_f32() < 0.5, "{:?}", t.elapsed());
+    }
+
+    /// A CUE album saved as a playlist (LIST › Save list) and opened again.
+    #[test]
+    fn a_saved_cue_album_comes_back_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("gamp-cue-list-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut wav = b"RIFF\x24\x77\x01\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\x77\x01\0".to_vec();
+        wav.resize(44 + 96_000, 0); // 6 s at 8 kHz
+        std::fs::write(dir.join("album.wav"), wav).unwrap();
+        std::fs::write(dir.join("album.cue"), "PERFORMER \"Band\"\nFILE \"album.wav\" WAVE\nTRACK 01 AUDIO\nTITLE \"One\"\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"Two\"\nINDEX 01 00:02:00\nTRACK 03 AUDIO\nTITLE \"Three\"\nINDEX 01 00:04:00\n").unwrap();
+        let mut app = crate::app::App::new(gamp_audio::OutputKind::Null, None).unwrap();
+        app.data_dir = dir.join("data");
+        app.playlist.set(crate::longform::entries(&dir.join("album.cue")));
+        let show = |e: &[Entry]| e.iter().map(|e| (e.display(), e.start, e.end, e.duration)).collect::<Vec<_>>();
+        let before = show(&app.playlist.entries);
+        assert_eq!(before.len(), 3);
+        let list = dir.join("saved.m3u8");
+        std::fs::write(&list, app.m3u()).unwrap();
+        let after: Vec<Entry> = read_list(&list).into_iter().map(crate::app::App::listed_entry).collect();
+        let after = show(&after);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(after, before);
+    }
+
+    /// Opening somebody's preset library or skin leaves your own of the same name alone.
+    #[test]
+    fn imports_do_not_write_over_your_own() {
+        use crate::eqf;
+        let dir = std::env::temp_dir().join(format!("gamp-own-{}", std::process::id()));
+        let data = dir.join("data");
+        std::fs::create_dir_all(data.join("presets")).unwrap();
+        std::fs::create_dir_all(data.join("skins")).unwrap();
+        let p = |v: f32| eqf::write(&eqf::Preset { name: "Mine".into(), preamp: v, bands: [v; 10] });
+        std::fs::write(data.join("presets/Mine.eqf"), p(6.0)).unwrap();
+        std::fs::write(dir.join("other.q1"), p(-6.0)).unwrap();
+        std::fs::write(data.join("skins/base.wsz"), b"my own skin").unwrap();
+        std::fs::write(dir.join("base.wsz"), gamp_skin::DEFAULT_SKIN).unwrap();
+        let mut app = crate::app::App::new(gamp_audio::OutputKind::Null, None).unwrap();
+        app.data_dir = data.clone();
+        // Twice: the same thing isn't kept twice.
+        for _ in 0..2 {
+            app.open_files(vec![dir.join("other.q1")], true);
+            app.open_files(vec![dir.join("base.wsz")], true);
+        }
+        assert_eq!(app.skin_path, Some(data.join("skins/base (2).wsz")));
+        let read = |f: &str| std::fs::read(data.join(f)).unwrap();
+        assert!(read("presets/Mine.eqf") == p(6.0) && read("presets/Mine (2).eqf") == p(-6.0));
+        assert!(read("skins/base.wsz") == b"my own skin" && read("skins/base (2).wsz") == gamp_skin::DEFAULT_SKIN);
+        assert_eq!((std::fs::read_dir(data.join("presets")).unwrap().count(), std::fs::read_dir(data.join("skins")).unwrap().count()), (2, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    /// A link without a name is its own title: never with the password or key in it.
+    #[test]
+    fn a_links_password_is_shown_nowhere() {
+        let link = |url: &str| crate::app::App::listed_entry(Listed::Link { url: url.into(), title: url.into(), duration: None });
+        let song = link("http://ann:hunter2@nas.example/My%20Music/Band%20-%20Song.mp3?key=hunter2");
+        assert_eq!((song.artist.as_str(), song.title.as_str()), ("Band", "Song"));
+        let station = link("https://ann:hunter2@radio.example/live?token=hunter2");
+        assert_eq!((station.artist.as_str(), station.title.as_str()), ("", "radio.example"));
+        assert!(!html(&[song, station]).contains("hunter2"));
+        assert_eq!(named("What is this:// thing".into()), "What is this:// thing");
+        assert_eq!(named("AC/DC - T.N.T.".into()), "AC/DC - T.N.T.");
+        // Two addresses glued at a " - " by an older version.
+        assert_eq!(named("http://ann:hunter2@nas.example/Band".into()), "nas.example");
     }
 }
