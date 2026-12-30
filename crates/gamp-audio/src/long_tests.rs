@@ -114,16 +114,17 @@ fn stop_answers_while_a_held_back_end_drains() {
     fail.send(()).unwrap();
     assert!(p.events().iter().any(|e| matches!(e, Event::Error { .. })));
     std::thread::sleep(Duration::from_millis(100));
-    let from = p.status().position;
+    // (Counted in what comes out: the time shown runs ahead for a moment while the ring is emptied.)
+    let heard = || p.shared.heard.lock().unwrap().len() as f32 / RATE;
+    let (from, since) = (heard(), Instant::now());
     p.stop();
-    let mut to = from;
-    let end = Instant::now() + Duration::from_secs(100);
-    while p.status().state != State::Stopped && Instant::now() < end {
-        to = p.status().position.max(to);
+    while p.status().state != State::Stopped && since.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(5));
     }
-    println!("{:.1} s of music after Stop was pressed", to - from);
-    assert!(to - from < 0.5, "{:.1} s of music after Stop", to - from);
+    std::thread::sleep(Duration::from_millis(300));
+    let more = heard() - from;
+    println!("{more:.1} s of music after Stop was pressed, stopped after {:.1?}", since.elapsed());
+    assert!(more < 0.5 && since.elapsed() < Duration::from_secs(5), "{more:.1} s of music after Stop");
 }
 
 /// "Stop after this track" on and off again in a song's last seconds.

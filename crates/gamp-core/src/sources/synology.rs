@@ -145,7 +145,11 @@ async fn quickconnect(id: &str) -> Option<Vec<String>> {
     let ask = |portal: &str| json!({ "version": 1, "command": "get_server_info", "stop_when_error": false, "stop_when_success": false, "id": portal, "serverID": id, "is_gofile": false });
     let res = client().post("https://global.quickconnect.to/Serv.php").json(&json!([ask("dsm_portal_https")])).timeout(Duration::from_secs(8)).send().await.ok()?;
     let v: Value = crate::http::json(res).await.ok()?;
-    let https = &v[0];
+    with_certificate(&v[0])
+}
+
+/// The addresses in QuickConnect's answer for https.
+fn with_certificate(https: &Value) -> Option<Vec<String>> {
     if https["errno"] != 0 {
         return None;
     }
@@ -210,6 +214,14 @@ fn bare_name(url: &str) -> Option<String> {
 fn lost() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     static L: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
     L.get_or_init(Default::default)
+}
+
+/// A NAS by a bare name that doesn't answer: from now on Settings asks about it.
+fn gone(acc: &Account) -> Option<ApiError> {
+    let name = bare_name(acc.base())?;
+    lost().lock().unwrap().insert(acc.id.clone());
+    // (The sign-in was for that network: at another, it starts anew.)
+    Some(bad_gateway(format!("\u{201c}{name}\u{201d} isn't on this network. If it's your QuickConnect ID, say so in the library's Settings.")))
 }
 
 /// The name to ask about: Gamp up to 0.3.58 looked a bare name up as a
@@ -319,12 +331,10 @@ async fn session(kept: &Account, fresh: bool) -> Result<Session, ApiError> {
             r
         }
         Err(e) => {
-            let Some(name) = bare_name(acc.base()) else { return Err(e) };
             if answers(acc, acc.base()).await {
                 return Err(e);
             }
-            lost().lock().unwrap().insert(acc.id.clone());
-            return Err(bad_gateway(format!("\u{201c}{name}\u{201d} isn't on this network. If it's your QuickConnect ID, say so in the library's Settings.")));
+            return Err(gone(acc).unwrap_or(e));
         }
     };
     lost().lock().unwrap().remove(&acc.id);
@@ -354,10 +364,11 @@ async fn call(acc: &Account, api: &str, method: &str, params: &[(&str, &str)]) -
         {
             Ok(r) => r,
             Err(_) if attempt == 0 && acc.alt_urls.len() > 1 => continue,
-            Err(e) => return Err(unreachable(&acc.name, e)),
+            Err(e) => return Err(gone(acc).unwrap_or_else(|| unreachable(&acc.name, e))),
         };
         let body: Value = crate::http::json(res).await.map_err(|e| bad_gateway(format!("{}: {e}", acc.name)))?;
         if body["success"] == true {
+            lost().lock().unwrap().remove(&acc.id);
             return Ok(body["data"].clone());
         }
         let code = body["error"]["code"].as_u64().unwrap_or(0);
@@ -563,6 +574,32 @@ mod tests {
         assert_eq!(maybe_quickconnect(&kept("synology-home", "http://nas:5000", &["http://nas:5000", "https://a.example:5001"])), None);
         let with_certificate = settled(&kept("q", "http://192.168.1.5:5000", &["http://192.168.1.5:5000", "https://mynas.synology.me:5001"])).ok().unwrap();
         assert_eq!((with_certificate.url.as_str(), with_certificate.alt_urls.len()), ("https://mynas.synology.me:5001", 1));
+    }
+
+    #[test]
+    fn quickconnect_gives_only_addresses_with_a_certificate() {
+        let answer = json!({ "errno": 0, "server": { "ddns": "mynas.synology.me", "interface": [{ "ip": "192.168.1.5" }] },
+            "service": { "port": 5001, "ext_port": 0 },
+            "smartdns": { "host": "mynas.direct.quickconnect.to", "external": "syn4-1.mynas.direct.quickconnect.to", "lan": ["192-168-1-5.mynas.direct.quickconnect.to"] } });
+        let found = with_certificate(&answer).unwrap();
+        assert_eq!(found[0], "https://192-168-1-5.mynas.direct.quickconnect.to:5001", "at home first");
+        assert_eq!(found.len(), 4);
+        assert!(found.iter().all(|u| u.starts_with("https://") && !u.contains("192.168")), "{found:?}");
+        assert_eq!(with_certificate(&json!({ "errno": 4 })), None);
+    }
+
+    /// Left running while the computer moves to another network: it's asked about, too.
+    #[tokio::test]
+    async fn a_nas_left_at_home_is_asked_about() {
+        store::init(std::env::temp_dir().join(format!("gamp-core-links-{}", std::process::id())), None);
+        let base = "http://gamp-test-no-such-nas:5000".to_owned();
+        let acc = Account { id: "synology-moved".into(), name: "nas".into(), alt_urls: vec![base.clone()], ..account(base.clone()) };
+        assert_eq!(maybe_quickconnect(&acc), None);
+        let apis = HashMap::from([("SYNO.AudioStation.Song".to_owned(), Api { path: "song.cgi".into(), version: 3 })]);
+        sessions().lock().await.insert(acc.id.clone(), Session { base, sid: "S1".into(), apis, at: Instant::now() });
+        let said = browse(&acc, "songs").await.err().unwrap().1;
+        assert!(said.contains("isn't on this network"), "{said}");
+        assert_eq!(maybe_quickconnect(&acc).as_deref(), Some("gamp-test-no-such-nas"));
     }
 
     #[tokio::test]

@@ -420,6 +420,8 @@ impl App {
             Page::Settings => {
                 self.lib.view.search_shown = false;
                 if let Some(b) = &self.backend {
+                    // (A NAS may have something to be asked by now.)
+                    b.refresh_sources();
                     b.config();
                     b.scan_status();
                 }
@@ -1510,6 +1512,21 @@ mod tests {
         app.lib.view.table.selected = BTreeSet::from([1]);
         app.lib_activate(1);
         assert_eq!(app.playlist.entries.len(), 1);
+    }
+
+    /// A NAS whose short name may be a QuickConnect ID: Settings asks, with the name in the question.
+    #[test]
+    fn settings_ask_about_a_name_that_is_not_at_home() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        let asked = |a: &App| a.lib.view.form.iter().flatten().filter_map(|w| if let W::Item { id, label, .. } = w { id.starts_with("srv:qc:").then(|| (id.clone(), label.clone())) } else { None }).collect::<Vec<_>>();
+        let nas = |ask: Option<&str>| Source { id: "synology-1".into(), name: "nas".into(), group: "network".into(), roots: Vec::new(), search: true, needs_setup: false, ask: ask.map(str::to_owned) };
+        app.lib.sources = vec![nas(None)];
+        app.lib_open(Page::Settings, true);
+        assert!(asked(&app).is_empty());
+        app.lib.sources = vec![nas(Some("nas"))];
+        app.lib_form();
+        let q = asked(&app);
+        assert!(q.len() == 1 && q[0].0 == "srv:qc:synology-1" && q[0].1.contains("nas"), "{q:?}");
     }
 
     /// Remove on a server takes its password along: it asks once more. And a

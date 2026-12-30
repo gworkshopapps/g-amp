@@ -9,6 +9,7 @@ use winit::keyboard::{Key, NamedKey};
 
 use crate::app::{App, Kind, clock};
 use crate::playlist::Entry;
+use crate::tagedit::{self, Change};
 
 /// The tags you can edit, in order.
 const TAGS: [&str; 7] = ["Title", "Artist", "Album", "Year", "Track", "Genre", "Comment"];
@@ -100,49 +101,99 @@ fn save_tags(path: &std::path::Path, tags: &[String]) -> Result<(), String> {
     }
     let tag = file.primary_tag_mut().ok_or("no tag")?;
     let was = shown(tag);
-    for (i, new) in tags.iter().enumerate().take(TAGS.len()) {
-        let v = new.trim().to_owned();
-        if v == was[i] {
-            continue;
+    // (A year and a track number are numbers, or nothing.)
+    let number = |i: usize, t: &str| match i {
+        tagedit::YEAR => t.parse::<u32>().map(|y| y.to_string()).unwrap_or_default(),
+        tagedit::TRACK => tagedit::track_text(t),
+        _ => t.to_owned(),
+    };
+    let changes: Vec<Change> = tags.iter().enumerate().take(TAGS.len()).map(|(i, t)| (i, number(i, t.trim()))).filter(|(i, v)| *v != was[*i]).collect();
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let mpeg = file.file_type() == lofty::file::FileType::Mpeg;
+    let unsafe_ = || "this file can't be changed safely, so it stays as it is".to_owned();
+    let before = tagedit::rest(path, &changes, mpeg).map_err(|e| e.to_string())?.ok_or_else(unsafe_)?;
+    let good = |copy: &std::path::Path| {
+        // Read back before it takes the song's place: what was asked for, all the
+        // rest as it was, and the same music.
+        let now = gamp_core::library::read_tags(copy)?;
+        let now = now.primary_tag().map(shown).unwrap_or_else(|| vec![String::new(); TAGS.len()]);
+        let asked = changes.iter().all(|(i, v)| now[*i] == *v);
+        let kept = tagedit::rest(copy, &changes, mpeg).is_ok_and(|r| r.is_some_and(|r| r == before));
+        if asked && kept && gamp_audio::decode::same_sound(path, copy).unwrap_or(false) { Ok(()) } else { Err(unsafe_()) }
+    };
+    let said = |e: &dyn std::fmt::Display| e.to_string();
+    let change = |copy: &std::path::Path| {
+        // Only these few bytes, where that can be done.
+        if tagedit::write(path, copy, &changes, mpeg).map_err(|e| said(&e))? {
+            return Ok(());
         }
-        match i {
-            0 if v.is_empty() => tag.remove_title(),
-            0 => tag.set_title(v),
-            1 if v.is_empty() => tag.remove_artist(),
-            1 => tag.set_artist(v),
-            2 if v.is_empty() => tag.remove_album(),
-            2 => tag.set_album(v),
-            3 => {
+        std::fs::copy(path, copy).map_err(|e| said(&e))?;
+        // Else the tag is written anew: by the file's own kind, which knows it best.
+        let mut open = std::fs::File::open(path).map_err(|e| said(&e))?;
+        let how = lofty::config::ParseOptions::new();
+        match file.file_type() {
+            lofty::file::FileType::Vorbis => {
+                let mut f = lofty::ogg::VorbisFile::read_from(&mut open, how).map_err(|e| said(&e))?;
+                apply(f.vorbis_comments_mut(), &changes);
+                f.save_to_path(copy, WriteOptions::default()).map_err(|e| said(&e))
+            }
+            lofty::file::FileType::Opus => {
+                let mut f = lofty::ogg::OpusFile::read_from(&mut open, how).map_err(|e| said(&e))?;
+                apply(f.vorbis_comments_mut(), &changes);
+                f.save_to_path(copy, WriteOptions::default()).map_err(|e| said(&e))
+            }
+            _ => {
+                let mut file = gamp_core::library::read_tags(path)?;
+                if file.primary_tag_mut().is_none() {
+                    let t = file.primary_tag_type();
+                    file.insert_tag(Tag::new(t));
+                }
+                let tag = file.primary_tag_mut().ok_or("no tag")?;
                 // (lofty cuts the old date after four bytes, be it inside a letter.)
-                if tag.get_string(&ItemKey::RecordingDate).is_some_and(|d| !d.is_char_boundary(4)) {
+                if tag.get_string(&ItemKey::RecordingDate).is_some_and(|d| !d.is_char_boundary(4)) && changes.iter().any(|c| c.0 == tagedit::YEAR) {
                     tag.remove_key(&ItemKey::RecordingDate);
                 }
-                match v.parse::<u32>() {
-                    Ok(y) => tag.set_year(y),
-                    Err(_) => tag.remove_year(),
+                apply(tag, &changes);
+                file.save_to_path(copy, WriteOptions::default()).map_err(|e| said(&e))
+            }
+        }
+    };
+    in_a_copy(path, |copy| change(copy).and_then(|()| good(copy)))
+}
+
+fn apply<T: lofty::prelude::Accessor>(tag: &mut T, changes: &[Change]) {
+    for (i, v) in changes {
+        let v = v.clone();
+        match *i {
+            tagedit::TITLE if v.is_empty() => tag.remove_title(),
+            tagedit::TITLE => tag.set_title(v),
+            tagedit::ARTIST if v.is_empty() => tag.remove_artist(),
+            tagedit::ARTIST => tag.set_artist(v),
+            tagedit::ALBUM if v.is_empty() => tag.remove_album(),
+            tagedit::ALBUM => tag.set_album(v),
+            tagedit::YEAR => match v.parse::<u32>() {
+                Ok(y) => tag.set_year(y),
+                Err(_) => tag.remove_year(),
+            },
+            tagedit::TRACK => {
+                let (n, of) = tagedit::track(&v).map_or((None, None), |(n, of)| (Some(n), of));
+                match n {
+                    Some(n) => tag.set_track(n),
+                    None => tag.remove_track(),
+                }
+                match of {
+                    Some(n) => tag.set_track_total(n),
+                    None => tag.remove_track_total(),
                 }
             }
-            4 => {
-                let (a, b) = v.split_once(['/', ' ']).map(|(a, b)| (a.trim(), b.trim().trim_start_matches("of").trim())).unwrap_or((v.as_str(), ""));
-                match a.parse::<u32>() {
-                    Ok(n) => tag.set_track(n),
-                    Err(_) => tag.remove_track(),
-                }
-                match b.parse::<u32>() {
-                    Ok(n) => tag.set_track_total(n),
-                    Err(_) => tag.remove_track_total(),
-                }
-            }
-            5 if v.is_empty() => tag.remove_genre(),
-            5 => tag.set_genre(v),
-            6 if v.is_empty() => tag.remove_comment(),
+            tagedit::GENRE if v.is_empty() => tag.remove_genre(),
+            tagedit::GENRE => tag.set_genre(v),
+            _ if v.is_empty() => tag.remove_comment(),
             _ => tag.set_comment(v),
         }
     }
-    // (An ID3v2.3 tag stays one: some players and cars read nothing newer.)
-    let mut head = [0u8; 4];
-    let old = std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head == *b"ID3\x03";
-    in_a_copy(path, |p| file.save_to_path(p, WriteOptions::default().use_id3v23(old)).map_err(|e| e.to_string()))
 }
 
 /// Changes a file in a copy beside it, which then takes its place: cut short
@@ -153,9 +204,28 @@ fn in_a_copy(path: &std::path::Path, change: impl Fn(&std::path::Path) -> Result
     let mut name = std::ffi::OsString::from(".gamp-");
     name.push(path.file_name().unwrap_or_default());
     let copy = path.with_file_name(name);
+    let made = std::fs::metadata(path).and_then(|m| m.created());
+    // (Copied first for what isn't in it: its permissions, its place in the Finder.)
     let done = std::fs::copy(path, &copy).map_err(|e| e.to_string()).and_then(|_| {
         change(&copy)?;
-        std::fs::OpenOptions::new().write(true).open(&copy).and_then(|f| f.sync_all()).and_then(|()| std::fs::rename(&copy, path)).map_err(|e| e.to_string())
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&copy)
+            .and_then(|f| {
+                // (The day it was made stays; the day it was changed is today, or no
+                // backup would notice.)
+                #[cfg(target_os = "macos")]
+                use std::os::macos::fs::FileTimesExt;
+                #[cfg(windows)]
+                use std::os::windows::fs::FileTimesExt;
+                #[cfg(any(target_os = "macos", windows))]
+                if let Ok(t) = made {
+                    let _ = f.set_times(std::fs::FileTimes::new().set_created(t));
+                }
+                #[cfg(not(any(target_os = "macos", windows)))]
+                let _ = &made;
+                f.sync_all()
+            }).and_then(|()| std::fs::rename(&copy, path)).map_err(|e| e.to_string())
     });
     if done.is_err() {
         let _ = std::fs::remove_file(&copy);
@@ -544,15 +614,21 @@ mod tests {
             "TITLE=Old", "ARTIST=First", "ARTIST=Second", "GENRE=Rock", "GENRE=Pop", "TRACKNUMBER=03", "TRACKTOTAL=09", "DATE=2001-05-03", "ALBUM ARTIST=Band", "ALBUMARTIST=Band",
             "COMMENT=One", "COMMENT=Two", "DESCRIPTION=x", "MyOwnField=kept", "REPLAYGAIN_TRACK_GAIN=-6.02 dB", "MUSICBRAINZ_TRACKID=abc", "LYRICS=la\nla", "ISRC=US1", "PERFORMER=A", "PERFORMER=B", "DISCNUMBER=1/2",
         ];
+        // (Real sound: it is compared too. Without ffmpeg this test passes over itself.)
+        let real = std::env::temp_dir().join(format!("gamp-real-{}.flac", std::process::id()));
+        if !ff(&[], &real) {
+            return;
+        }
+        let real = (std::fs::read(&real).unwrap(), std::fs::remove_file(&real)).0;
+        let sound = flac(&real).1.pop().unwrap();
         let make = |list: &[&str]| {
             let mut body = [&4u32.to_le_bytes()[..], b"test", &(list.len() as u32).to_le_bytes()].concat();
             list.iter().for_each(|c| body.extend([&(c.len() as u32).to_le_bytes()[..], c.as_bytes()].concat()));
             let block = |kind: u8, body: &[u8]| [&[kind][..], &(body.len() as u32).to_be_bytes()[1..], body].concat();
-            // 44,100 Hz, two channels, 16 bits, 44,100 samples.
-            let info = [&[16, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0x0a, 0xc4, 0x42, 0xf0, 0, 0, 0xac, 0x44][..], &[0; 16]].concat();
+            let info = &real[8..42];
             let text = |t: &str| [&(t.len() as u32).to_be_bytes()[..], t.as_bytes()].concat();
             let picture = [&3u32.to_be_bytes()[..], &text("image/png"), &text("cover"), &[0; 16], &text("PNGdata")].concat();
-            [&b"fLaC"[..], &block(0, &info), &block(2, b"appldata"), &block(3, &[7; 18]), &block(6, &picture), &block(0x84, &body), &[0xff, 0xf8, 1, 2, 3, 4]].concat()
+            [&b"fLaC"[..], &block(0, info), &block(2, b"appldata"), &block(3, &[7; 18]), &block(6, &picture), &block(0x84, &body), &sound].concat()
         };
         let file = make(&list);
         let after = flac(&saved("k.flac", &file, |t| t[0] = "New".into()));
@@ -628,5 +704,155 @@ mod tests {
         let after = saved("k.m4a", &file, |t| t[0] = "New".into());
         assert_eq!(entries(&after), entries(&file));
         assert!(after.windows(3).any(|w| w == b"New"));
+    }
+
+    /// Every field, changed and emptied, in each kind of file: read back by the
+    /// library, and the music decoded from it is the same (without ffmpeg this passes over itself).
+    #[test]
+    fn every_field_can_be_changed_in_every_kind_of_file() {
+        let dir = std::env::temp_dir().join(format!("gamp-kinds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ff = |args: &[&str], out: &std::path::Path| std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-y"]).args(args).arg(out).status().is_ok_and(|s| s.success());
+        let sound = |f: &std::path::Path| std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-i"]).arg(f).args(["-map", "0:a", "-c", "copy", "-f", "md5", "-"]).output().unwrap().stdout;
+        for (name, more) in [
+            ("a.mp3", vec!["-id3v2_version", "3"]), ("b.mp3", vec!["-id3v2_version", "4"]), ("bare.mp3", vec!["-id3v2_version", "0", "-map_metadata", "-1"]), ("a.flac", vec![]),
+            ("a.m4a", vec!["-c:a", "aac"]), ("front.m4a", vec!["-c:a", "aac", "-movflags", "+faststart"]), ("bare.m4a", vec!["-c:a", "aac", "-map_metadata", "-1"]),
+            ("a.opus", vec!["-c:a", "libopus"]), ("a.ogg", vec!["-c:a", "vorbis", "-strict", "-2", "-ac", "2"]), ("a.wav", vec![]), ("a.aiff", vec!["-write_id3v2", "1"]),
+        ] {
+            let p = dir.join(name);
+            let mut args = vec!["-f", "lavfi", "-i", "sine=duration=2:sample_rate=48000", "-metadata", "title=Old", "-metadata", "artist=A", "-metadata", "comment=c", "-metadata", "date=1999-02-03"];
+            args.extend(more);
+            if !ff(&args, &p) {
+                eprintln!("no ffmpeg for {name}");
+                continue;
+            }
+            let before = sound(&p);
+            let info = || file_info(&Entry { path: p.clone(), ..Default::default() }).0;
+            let long = "Größe – 音楽 ".repeat(300).trim().to_owned();
+            for want in [["New", "Ä–音", &long, "2001", "3/9", "Rock", "said"], ["N", "B", "C", "1987", "4", "Pop", "more"], ["Last", "", "", "", "", "", ""]] {
+                let want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+                save_tags(&p, &want).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(info(), want, "{name}");
+                assert_eq!(sound(&p), before, "{name}: the music");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn ff(args: &[&str], out: &std::path::Path) -> bool {
+        std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=2:sample_rate=48000"]).args(args).arg(out).status().is_ok_and(|s| s.success())
+    }
+
+    /// Two or more tags in one file, no room left, a cover of 10 MB, a file that is cut off,
+    /// one that can't be written: saved right, or left alone, never half (needs ffmpeg).
+    #[test]
+    fn odd_and_broken_files_are_saved_right_or_left_alone() {
+        let dir = std::env::temp_dir().join(format!("gamp-odd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mp3, m4a, flac) = (dir.join("a.mp3"), dir.join("a.m4a"), dir.join("a.flac"));
+        if !(ff(&["-id3v2_version", "3", "-metadata", "title=Old"], &mp3) && ff(&["-c:a", "aac", "-movflags", "+faststart", "-metadata", "title=Old"], &m4a) && ff(&["-metadata", "title=Old"], &flac)) {
+            return;
+        }
+        let read = |p: &std::path::Path| std::fs::read(p).unwrap();
+        let sizes = |n: usize| [(n >> 21) as u8 & 127, (n >> 14) as u8 & 127, (n >> 7) as u8 & 127, n as u8 & 127];
+        let frame = |id: &[u8; 4], body: &[u8]| [&id[..], &(body.len() as u32).to_be_bytes(), &[0, 0], body].concat();
+        let tag = |frames: &[u8]| [&b"ID3\x03\0\0"[..], &sizes(frames.len()), frames].concat();
+        let music = { let m = read(&mp3); let n = 10 + m[6..10].iter().fold(0, |n, b| n << 7 | usize::from(*b)); m[n..].to_vec() };
+        let big = frame(b"APIC", &[&b"\0image/jpeg\0\x03\0"[..], &vec![0x5a; 10 << 20]].concat());
+        let v1 = [&b"TAG"[..], &[b'x'; 125]].concat();
+        let ape = [&b"APETAGEX"[..], &2000u32.to_le_bytes(), &44u32.to_le_bytes(), &1u32.to_le_bytes(), &[0; 12], &4u32.to_le_bytes(), &0u32.to_le_bytes(), b"Mood\0calm", b"APETAGEX", &2000u32.to_le_bytes(), &49u32.to_le_bytes(), &1u32.to_le_bytes(), &[0; 12]].concat();
+        let old = frame(b"TIT2", b"\0Old");
+        let files: Vec<(&str, Vec<u8>)> = vec![
+            ("cover.mp3", [tag(&[&old[..], &big].concat()), music.clone()].concat()),
+            ("threetags.mp3", [tag(&old), music.clone(), ape, v1.clone()].concat()),
+            ("twotags.mp3", [tag(&old), tag(&frame(b"TIT2", b"\0Second")), music.clone()].concat()),
+            ("onlyv1.mp3", [music.clone(), v1].concat()),
+            ("unsync.mp3", [&b"ID3\x03\0\x80"[..], &sizes(old.len()), &old, &music].concat()),
+            ("badsize.mp3", [&b"ID3\x03\0\0"[..], &sizes(old.len() + 5), &old, &[1, 2, 3, 4, 5], &music].concat()),
+            ("cut.mp3", tag(&[&old[..], &big].concat())[..5000].to_vec()),
+            ("id3.flac", [tag(&old), read(&flac)].concat()),
+            ("cut.flac", read(&flac)[..60].to_vec()),
+            ("cut.m4a", read(&m4a)[..900].to_vec()),
+            ("junk.m4a", { let mut f = read(&m4a); let i = f.windows(4).position(|w| w == b"stco").unwrap(); f[i + 8] = 0xff; f }),
+            ("full.m4a", read(&m4a)),
+            ("full.flac", read(&flac)),
+            ("empty.mp3", Vec::new()),
+            ("wrongsize.wav", [&b"RIFF\xff\xff\xff\xffWAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x64\0\0\0"[..], &[1; 100]].concat()),
+        ];
+        let long = "Ünï – 音".repeat(2_000);
+        let mut saved = Vec::new();
+        for (name, bytes) in files {
+            let p = dir.join(name);
+            std::fs::write(&p, &bytes).unwrap();
+            for title in ["New", &long, ""] {
+                let before = read(&p);
+                let mut tags = file_info(&Entry { path: p.clone(), ..Default::default() }).0;
+                tags[0] = title.into();
+                match save_tags(&p, &tags) {
+                    Ok(()) => {
+                        if read(&p) != before {
+                            assert_eq!(file_info(&Entry { path: p.clone(), ..Default::default() }).0[0], title, "{name}");
+                            saved.push(name);
+                        }
+                    }
+                    Err(e) => assert!(read(&p) == before, "{name}: {e}, and changed all the same"),
+                }
+            }
+        }
+        for name in ["cover.mp3", "threetags.mp3", "full.m4a", "full.flac"] {
+            assert_eq!(saved.iter().filter(|s| **s == name).count(), 3, "{name}: {saved:?}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".gamp-")).count(), 0, "nothing is left beside them");
+        // A read-only file stays, and says so.
+        let mut only = std::fs::metadata(&mp3).unwrap().permissions();
+        only.set_readonly(true);
+        std::fs::set_permissions(&mp3, only.clone()).unwrap();
+        let before = read(&mp3);
+        assert!(save_tags(&mp3, &["X".into(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new()]).is_err());
+        assert!(read(&mp3) == before);
+        #[allow(clippy::permissions_set_readonly_false)]
+        only.set_readonly(false);
+        let _ = std::fs::set_permissions(&mp3, only);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A drive that is full, and one that goes away in the middle: a disk image of 3 MB.
+    /// `cargo test -p gamp a_full_drive -- --ignored`
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn a_full_drive_and_one_that_goes_away_leave_the_song() {
+        let dir = std::env::temp_dir().join(format!("gamp-drive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (img, at) = (dir.join("d.dmg"), dir.join("mnt"));
+        let hdi = |a: &[&std::ffi::OsStr]| assert!(std::process::Command::new("hdiutil").args(a).arg("-quiet").status().unwrap().success(), "{a:?}");
+        let o = std::ffi::OsStr::new;
+        hdi(&[o("create"), o("-size"), o("3m"), o("-fs"), o("HFS+"), o("-volname"), o("GampTest"), img.as_os_str()]);
+        let attach = || hdi(&[o("attach"), o("-nobrowse"), o("-mountpoint"), at.as_os_str(), img.as_os_str()]);
+        attach();
+        let p = at.join("a.mp3");
+        assert!(ff(&["-id3v2_version", "3", "-metadata", "title=Old", "-b:a", "320k", "-ac", "2"], &p));
+        let song = std::fs::read(&p).unwrap();
+        // Filled up to less than the song needs.
+        let mut n = 0;
+        while std::fs::write(at.join(format!("fill{n}")), vec![1u8; 20_000]).is_ok() { n += 1 }
+        let new = ["New", "", "", "", "", "", ""].map(String::from);
+        let e = save_tags(&p, &new).unwrap_err();
+        println!("full: {e}");
+        assert!(std::fs::read(&p).unwrap() == song && !at.join(".gamp-a.mp3").exists());
+        for i in 0..=n { let _ = std::fs::remove_file(at.join(format!("fill{i}"))); }
+        // Pulled out while the copy is written.
+        let e = in_a_copy(&p, |copy| {
+            std::fs::write(copy, b"half").unwrap();
+            hdi(&[o("detach"), o("-force"), at.as_os_str()]);
+            Ok(())
+        }).unwrap_err();
+        println!("gone: {e}");
+        attach();
+        assert!(std::fs::read(&p).unwrap() == song);
+        save_tags(&p, &new).unwrap();
+        assert_eq!(file_info(&Entry { path: p.clone(), ..Default::default() }).0[0], "New");
+        hdi(&[o("detach"), o("-force"), at.as_os_str()]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

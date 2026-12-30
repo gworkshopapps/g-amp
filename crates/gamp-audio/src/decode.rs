@@ -559,6 +559,35 @@ impl Source {
     }
 }
 
+/// Whether two files hold the same sound: every packet of it, as the player
+/// reads them, byte for byte (nothing is decoded).
+pub fn same_sound(a: &std::path::Path, b: &std::path::Path) -> anyhow::Result<bool> {
+    let open = |p: &std::path::Path| {
+        let Source::Media(m) = Source::open(Input::file(p)?)? else { anyhow::bail!("no file") };
+        Ok(m)
+    };
+    let (mut a, mut b) = (open(a)?, open(b)?);
+    if a.info.rate != b.info.rate || a.info.channels != b.info.channels {
+        return Ok(false);
+    }
+    let mut any = false;
+    loop {
+        let next = |m: &mut Media| loop {
+            match m.reader().next_packet() {
+                Ok(Some(p)) if p.track_id != m.track => {}
+                Ok(p) => return Ok(p.map(|p| (p.pts, p.data))),
+                Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        };
+        match (next(&mut a)?, next(&mut b)?) {
+            (None, None) => return Ok(any),
+            (x, y) if x == y => any = true,
+            _ => return Ok(false),
+        }
+    }
+}
+
 /// A damaged file can claim any sample rate: 0 has no way to be converted, and
 /// millions take minutes and gigabytes to convert. The highest real ones are 768,000.
 fn believable(rate: u32) -> anyhow::Result<u32> {
