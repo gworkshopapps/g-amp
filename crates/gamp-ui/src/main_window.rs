@@ -335,7 +335,8 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) {
     vis::draw(frame, &skin.viscolors, 24, 43, v.vis_mode, &v.analyzer, &v.wave);
 
     // Title (or a slider's message).
-    let text = v.message.as_deref().unwrap_or(&v.title).to_uppercase();
+    // (Some Mac file names have accents as letters of their own, which have no place here.)
+    let text = v.message.as_deref().unwrap_or(&v.title).to_uppercase().replace(|c| ('\u{300}'..='\u{36f}').contains(&c), "");
     // Too long to fit (a title, or a long message): it scrolls.
     let (padded, scroll) = if text.chars().count() * 5 > 154 { (format!("{text}  ***  "), v.scroll) } else { (text, 0) };
     frame.text(skin, &padded, 111, 27, 154, scroll);

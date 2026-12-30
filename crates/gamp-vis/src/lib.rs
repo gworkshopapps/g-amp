@@ -404,6 +404,9 @@ impl GDrop {
     /// (magnitudes up to half of `rate`). `dt` is seconds since the last.
     pub fn render(&mut self, wave: &[f32], spectrum: &[f32], rate: u32, dt: f32) -> &[u32] {
         let dt = dt.clamp(0.0, 0.2);
+        // (A damaged float file in the browser: a level of 1e30 draws a line as long.)
+        let sane = |v: &[f32]| v.iter().map(|x| if x.is_finite() { x.clamp(-16.0, 16.0) } else { 0.0 }).collect::<Vec<_>>();
+        let (wave, spectrum) = (&sane(wave)[..], &sane(spectrum)[..]);
         self.time += dt;
         self.frame += 1;
         self.wind_back();
@@ -963,6 +966,19 @@ mod tests {
         }
         g.resize(128, 96);
         assert_eq!(g.out.len(), 128 * 96);
+    }
+
+    #[test]
+    fn a_level_far_over_full_scale_does_not_hang() {
+        let mut g = GDrop::new(320, 240);
+        g.auto = false;
+        let t = std::time::Instant::now();
+        for i in 0..PRESETS.len() {
+            g.select(i, true);
+            g.render(&[1e30; 512], &[f32::NAN; 512], 48000, 0.016);
+            g.render(&[f32::INFINITY; 512], &[1e30; 512], 48000, 0.016);
+        }
+        assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
     }
 
     /// Left open for days, presets still change and the clock stays fine enough for a frame's step.
