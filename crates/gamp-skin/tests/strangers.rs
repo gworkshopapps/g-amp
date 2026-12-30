@@ -35,9 +35,10 @@ fn bmp(w: i32, h: i32, data: usize) -> Vec<u8> {
 #[test]
 fn a_gen_sheet_with_no_width() {
     let base = Skin::default_skin();
-    let s = Skin::from_wsz(&wsz(&[("gen.bmp", &bmp(0, 200, 0))]), &base).unwrap();
-    println!("GEN is {:?}", s.sheet("GEN").map(|i| i.dimensions()));
-    s.gen_letter('A', true);
+    // (With a good one beside it: alone, it's no skin.)
+    let s = Skin::from_wsz(&wsz(&[("gen.bmp", &bmp(0, 200, 0)), ("main.bmp", &bmp(4, 1, 12))]), &base).unwrap();
+    assert!(s.gen_letter('A', true).is_some(), "the default skin's letters");
+    assert!(Skin::from_wsz(&wsz(&[("gen.bmp", &bmp(0, 200, 0))]), &base).is_err());
 }
 
 #[test]

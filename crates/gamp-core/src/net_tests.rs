@@ -69,11 +69,6 @@ async fn a_redirect_does_not_take_the_token_along() {
     assert!(leaks.is_empty(), "sign-in sent to another host by: {leaks:?}");
 }
 
-/// Away from home nothing answers at the first address; the second is not known to be the NAS.
-#[tokio::test]
-/// Run alone with HTTPS_PROXY=http://127.0.0.1:38471 : nothing leaves this computer.
-#[tokio::test]
-#[ignore]
 /// Sends for as long as it is read, up to 256 MB.
 async fn endless(head: &'static str) -> (String, Arc<Mutex<u64>>) {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -214,13 +209,6 @@ async fn a_silent_server_does_not_hold_a_folder_for_minutes() {
     assert!(took < Duration::from_secs(4), "18 songs: {took:.0?}, 6 at a time; 400 songs, 8 s each for real: {} s", 400u32.div_ceil(6) * 8);
 }
 
-/// The file says how long it is; the tag reader must not walk through all of that.
-#[test]
-/// The same, one at a time and small enough to end: time grows with the claimed length.
-#[tokio::test]
-#[ignore]
-/// Another user of this computer (any program, no browser).
-#[tokio::test]
 /// Paid podcasts have the subscriber's key in the feed's address.
 #[cfg(unix)]
 #[tokio::test]
@@ -250,8 +238,6 @@ async fn a_plex_song_plays_from_the_address_that_works() {
     assert!(r.is_ok(), "{}", r.err().unwrap().1);
 }
 
-/// The password store doesn't answer while a server is added.
-#[tokio::test]
 /// An ordinary MP3 with a 500 KB cover (title first, then the picture), then with a small one.
 #[tokio::test]
 async fn songs_with_big_covers_have_their_title() {

@@ -14,6 +14,7 @@ use futures_util::StreamExt;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::http::{ApiError, client, err, parse_range};
+use crate::sources::unreachable;
 
 // ---- the stream proxy --------------------------------------------------
 

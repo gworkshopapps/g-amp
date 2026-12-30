@@ -427,6 +427,6 @@ mod tests {
         };
         // The default skin's second set must not hide them.
         assert!(!skin("numbers.png").has("NUMS_EX"));
-        assert!(skin("other.png").has("NUMS_EX"));
+        assert!(skin("main.png").has("NUMS_EX"));
     }
 }

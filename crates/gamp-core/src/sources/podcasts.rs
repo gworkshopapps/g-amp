@@ -148,7 +148,7 @@ mod tests {
             }
             n
         });
-        assert!(super::feed(&url).await.err().unwrap().1.contains("too big"));
+        assert!(super::feed(&url).await.err().unwrap().1.contains("too long"));
         assert!(sent.await.unwrap() < 2 * super::MOST as u64);
     }
 
