@@ -41,6 +41,32 @@ fn builder() -> reqwest::ClientBuilder {
         .user_agent("Gamp/0.1")
         .connect_timeout(std::time::Duration::from_secs(15))
         .read_timeout(QUIET)
+        // (It would tell the next server the last one's address, sign-in and all.)
+        .referer(false)
+}
+
+/// The most a list or a page may weigh: the largest libraries' are some 40 MB.
+const MOST: usize = 96 << 20;
+
+/// A whole answer, up to `most` bytes: a server can send without end.
+pub async fn read_up_to(mut res: reqwest::Response, most: usize) -> anyhow::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Some(b) = res.chunk().await.map_err(reqwest::Error::without_url)? {
+        anyhow::ensure!(out.len() + b.len() <= most, "the answer is too long");
+        out.extend_from_slice(&b);
+    }
+    Ok(out)
+}
+
+pub async fn json<T: serde::de::DeserializeOwned>(res: reqwest::Response) -> anyhow::Result<T> {
+    Ok(serde_json::from_slice(&read_up_to(res, MOST).await?)?)
+}
+
+pub async fn text(res: reqwest::Response) -> anyhow::Result<String> {
+    let told = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    let coding = told.split_once("charset=").and_then(|(_, c)| encoding_rs::Encoding::for_label(c.trim_matches(['"', ' ']).split(';').next()?.as_bytes()));
+    let bytes = read_up_to(res, MOST).await?;
+    Ok(coding.unwrap_or(encoding_rs::UTF_8).decode(&bytes).0.into_owned())
 }
 
 pub fn client() -> &'static reqwest::Client {

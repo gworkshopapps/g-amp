@@ -193,6 +193,22 @@ impl Backend {
         });
     }
 
+    /// They said a NAS's name is its QuickConnect ID.
+    pub fn is_quickconnect(&self, id: String) {
+        let tx = self.tx.clone();
+        let proxy = self.proxy.clone();
+        self.rt.spawn(async move {
+            let _ = tx.send(Reply::Message(match gamp_core::sources::synology::is_quickconnect(&id).await {
+                Ok(()) => "Connected".into(),
+                Err(e) => e.1,
+            }));
+            let _ = tx.send(Reply::Sources(catalog::sources().await));
+            if let Some(p) = proxy {
+                let _ = p.send_event(UserEvent::Wake);
+            }
+        });
+    }
+
     pub fn delete_account(&self, id: String) {
         let tx = self.tx.clone();
         let proxy = self.proxy.clone();

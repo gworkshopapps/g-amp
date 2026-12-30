@@ -15,6 +15,7 @@ mod dialog;
 mod drop;
 mod eqf;
 mod info;
+mod tagedit;
 mod jump;
 mod remote;
 mod kbd;

@@ -317,6 +317,16 @@ pub fn is_audio(name: &str) -> bool {
     AUDIO_TYPES.iter().any(|(e, _)| *e == ext)
 }
 
+/// An address without the user name and password some have in them.
+pub fn shown(url: &str) -> String {
+    let Ok(mut u) = url::Url::parse(url) else { return if vault::is_sealed(url) { String::new() } else { url.to_owned() } };
+    if u.username().is_empty() && u.password().is_none() {
+        return url.to_owned();
+    }
+    let _ = (u.set_username(""), u.set_password(None));
+    u.as_str().trim_end_matches('/').to_owned()
+}
+
 /// "Song.flac" → "Song".
 pub fn stem(name: &str) -> String {
     match name.rsplit_once('.') {
@@ -549,7 +559,8 @@ fn info(acc: &Account) -> Value {
         "kind": acc.kind,
         "kindLabel": acc.kind.label(),
         "name": acc.name,
-        "address": if acc.kind == Kind::Dropbox { acc.username.clone() } else { acc.url.clone() },
+        "address": if acc.kind == Kind::Dropbox { acc.username.clone() } else { shown(&acc.url) },
+        "maybeQuickconnect": synology::maybe_quickconnect(acc),
         "group": group,
         "removable": !matches!(acc.kind, Kind::Radio | Kind::Podcasts | Kind::Archive | Kind::Audius | Kind::Dlna),
         "roots": roots(acc.kind),

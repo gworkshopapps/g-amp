@@ -143,5 +143,4 @@ pub async fn search(acc: &Account, q: &str) -> Result<Listing, ApiError> {
 pub fn media(acc: &Account, id: &str) -> Upstream {
     // The original file, untouched: seekable, and FLAC stays FLAC.
     Upstream::get(format!("{}/Audio/{}/stream?static=true&api_key={}", acc.base(), urlencoding::encode(id), acc.token))
-        .header("X-Emby-Token", acc.token.clone())
 }

@@ -351,7 +351,9 @@ Add any folder. Network drives work once mounted in Finder (Go › Connect to Se
 Add any folder, a mapped drive, or a \\server\share path.	Füge einen beliebigen Ordner, ein verbundenes Netzlaufwerk oder einen Pfad wie \\server\freigabe hinzu.
 Add any folder, including network shares mounted under /mnt or /media.	Füge einen beliebigen Ordner hinzu, auch Netzfreigaben unter /mnt oder /media.
 Finder is connecting. Then Add folder… › /Volumes.	Der Finder verbindet. Dann Ordner hinzufügen… › /Volumes.
-QuickConnect ID, or http://diskstation:5000	QuickConnect-ID oder http://diskstation:5000
+mynas.quickconnect.to, or http://diskstation:5000	mynas.quickconnect.to oder http://diskstation:5000
+Is “{}” your QuickConnect ID? Gamp signs in there only if you say so.	Ist „{}“ deine QuickConnect-ID? Gamp meldet sich dort nur an, wenn du es sagst.
+Yes, it's mine	Ja, meine
 GAMP IN YOUR BROWSER: DROP MUSIC FILES OR A WINAMP SKIN HERE, OR PRESS EJECT	GAMP IM BROWSER: MUSIKDATEIEN ODER EINEN WINAMP-SKIN HIERHER ZIEHEN ODER AUSWERFEN DRÜCKEN
 THAT ONE IS IN THE DESKTOP APP	DAS GIBT ES IN DER DESKTOP-APP
 CAN'T PLAY THAT FILE IN A BROWSER	DIESE DATEI SPIELT DER BROWSER NICHT AB
@@ -442,3 +444,4 @@ Undo playlist change	Playlist-Änderung rückgängig machen
 PLAYLIST IS BACK	PLAYLIST IST WIEDER DA
 {} BRINGS THE LIST BACK	{} HOLT DIE LISTE ZURÜCK
 Really remove?	Wirklich entfernen?
+Best with https:// if the server has it. With http://, nothing proves that it's yours that answers.	Am besten mit https://, wenn der Server das kann. Bei http:// beweist nichts, dass wirklich deiner antwortet.

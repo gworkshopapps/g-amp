@@ -15,6 +15,8 @@ pub mod resample;
 mod stretch; pub use stretch::Stretch;
 #[cfg(test)]
 mod fade_tests;
+#[cfg(test)]
+mod long_tests;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -465,6 +467,10 @@ impl Worker {
                 self.shared.refilling.store(false, Ordering::Release);
             }
             if self.state != State::Playing || self.current.is_none() {
+                // (The last track's end may still wait for room.)
+                if self.state == State::Playing {
+                    self.drain_backlog();
+                }
                 if let Ok(cmd) = self.cmds.recv_timeout(Duration::from_millis(30)) {
                     self.command(cmd);
                 }
@@ -576,7 +582,10 @@ impl Worker {
                     // Gamp is closing.
                     Err(_) => return None,
                 },
-                default(Duration::from_millis(50)) => self.announce(),
+                default(Duration::from_millis(50)) => {
+                    self.drain_backlog();
+                    self.announce();
+                }
             }
         }
         None
@@ -701,9 +710,10 @@ impl Worker {
 
     fn start_segment(&mut self, id: u64, base: f64, format: Format) {
         let speed = self.speed_of(id, &format) as f64;
+        let start = self.converted();
         let mut t = self.timeline.lock().unwrap();
         t.end = None;
-        t.segments.push_back(Segment { start: self.written, id, base, format, speed });
+        t.segments.push_back(Segment { start, id, base, format, speed });
         // Keep only what the output hasn't passed.
         let read = self.shared.frames_read.load(Ordering::Acquire);
         while t.segments.len() > 1 && t.segments[1].start <= read {
@@ -1143,7 +1153,7 @@ impl Worker {
         }
         // ponytail: the stretcher's last few milliseconds are dropped at a track's end.
         self.stretch.reset();
-        self.drain_all();
+        self.drain_backlog();
         // Its end is all here: nothing more to wait for.
         self.shared.refilling.store(false, Ordering::Release);
         if let Some(c) = self.current.take() {
@@ -1173,14 +1183,14 @@ impl Worker {
             return;
         }
         self.backlog.append(&mut self.tail);
-        self.drain_all();
-        self.timeline.lock().unwrap().end = Some(self.written);
+        self.drain_backlog();
+        let end = self.converted();
+        self.timeline.lock().unwrap().end = Some(end);
     }
 
-    fn drain_all(&mut self) {
-        while !self.drain_backlog() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    /// Where the next converted sample goes: after what still waits for room in the ring.
+    fn converted(&self) -> u64 {
+        self.written + (self.backlog.len() / 2) as u64
     }
 
     /// Sends Started when a track becomes audible, and Finished (and stops)

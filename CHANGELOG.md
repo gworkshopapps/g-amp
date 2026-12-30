@@ -2,6 +2,15 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## 0.3.59 (2026-12-30)
+
+- Synology: a short name (like nas) is looked up only on your own network. Gamp asks before it uses it as a QuickConnect ID. A QuickConnect ID is typed as mynas.quickconnect.to.
+- File Info changes only the entries you edit. A save could take away a song's second artist, second genre or second cover. Every save is checked before it replaces the song; if something isn't right, the song stays as it was. A year typed over a date in Japanese letters no longer closes Gamp.
+- A title of thousands of letters no longer freezes the window.
+- Crossfade: when the next song couldn't be opened, Play, Pause and Stop could stop answering.
+- Linux: an update can no longer write over another program's AppImage that Gamp was started from.
+- Settings recommends https:// for server addresses.
+
 ## 0.3.58 (2026-12-28)
 
 - Menus, the Media Library and Settings work by keyboard alone. Alt+F (⌥F on a Mac) opens the main menu, Shift+F10 what a right-click opens; arrows, Enter, Esc and letters do the rest. In the library, Tab goes through the list on the left, the search box, the headers, the songs and the buttons. Ctrl+Tab goes to the next window. Page Up, Page Down, Home and End work in the library and the playlist, and Shift with the arrows selects several songs in the library.

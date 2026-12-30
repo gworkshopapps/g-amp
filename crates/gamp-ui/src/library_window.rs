@@ -348,7 +348,7 @@ pub fn wrap(text: &str, width: i32) -> Vec<String> {
 }
 
 fn wrap_in(text: &str, width: i32, px: f32, bold: bool) -> Vec<String> {
-    let fits = |t: &str| font::measure(t, px, bold) <= width;
+    let fits = |t: &str| font::fits(t, px, width, bold);
     let mut lines = Vec::new();
     for para in text.split('\n') {
         let mut line = String::new();

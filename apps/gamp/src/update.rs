@@ -87,7 +87,7 @@ pub fn pick_asset(names: &[String]) -> Option<usize> {
         if cfg!(target_arch = "aarch64") { &["macos.dmg", "apple-silicon.dmg", "aarch64.dmg"] } else { &["macos.dmg", "intel.dmg", "x64.dmg"] }
     } else if cfg!(windows) {
         &["setup.exe", ".msi"]
-    } else if std::env::var_os("APPIMAGE").is_some() {
+    } else if this_appimage().is_some() {
         &[".appimage"]
     } else if cfg!(target_arch = "aarch64") {
         &["arm64.deb"]
@@ -295,6 +295,16 @@ fn sh(script: &str) -> std::process::Command {
     c
 }
 
+/// The AppImage this program runs from. (A terminal that is one itself hands
+/// its own APPIMAGE on to what is started in it: Gamp from the .deb, say.)
+fn this_appimage() -> Option<PathBuf> {
+    appimage(std::env::var_os("APPIMAGE")?.into(), std::env::var_os("APPDIR")?.into(), &std::env::current_exe().ok()?)
+}
+
+fn appimage(image: PathBuf, mounted: PathBuf, exe: &Path) -> Option<PathBuf> {
+    exe.starts_with(mounted.canonicalize().unwrap_or(mounted)).then_some(image)
+}
+
 /// The .app this program runs from (macOS), or None when run loose.
 fn this_bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -486,7 +496,7 @@ impl App {
             #[cfg(windows)]
             std::os::windows::process::CommandExt::creation_flags(&mut shell, 0x0800_0000);
             std::env::current_exe().and_then(|exe| finish(shell, file, &exe)).map(|_| ()).map_err(|e| e.to_string())
-        } else if let Some(image) = std::env::var_os("APPIMAGE").filter(|_| file.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage"))) {
+        } else if let Some(image) = this_appimage().filter(|_| file.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage"))) {
             finish(sh(APPIMAGE), file, Path::new(&image)).map(|_| ()).map_err(|e| e.to_string())
         } else {
             // A .deb needs the system's installer (and your password).
@@ -794,5 +804,13 @@ mod tests {
         assert!(can_write_beside(&dir.join("Gamp.app")));
         assert!(!can_write_beside(Path::new("/System/Gamp.app")));
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// APPIMAGE belongs to whatever AppImage started us (a terminal, an editor), not always to Gamp.
+    #[test]
+    fn another_programs_appimage_is_not_ours() {
+        let of = |exe: &str| appimage("/home/ann/Some.AppImage".into(), "/tmp/.mount_SomeAb".into(), Path::new(exe));
+        assert_eq!(of("/tmp/.mount_SomeAb/usr/bin/gamp"), Some("/home/ann/Some.AppImage".into()));
+        assert_eq!(of("/usr/bin/gamp"), None);
     }
 }

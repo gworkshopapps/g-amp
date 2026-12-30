@@ -351,7 +351,9 @@ Add any folder. Network drives work once mounted in Finder (Go › Connect to Se
 Add any folder, a mapped drive, or a \\server\share path.	可添加任意文件夹、映射的驱动器，或 \\server\share 路径。
 Add any folder, including network shares mounted under /mnt or /media.	可添加任意文件夹，包括挂载在 /mnt 或 /media 下的网络共享。
 Finder is connecting. Then Add folder… › /Volumes.	“访达”正在连接。然后选择 添加文件夹… › /Volumes。
-QuickConnect ID, or http://diskstation:5000	QuickConnect ID，或 http://diskstation:5000
+mynas.quickconnect.to, or http://diskstation:5000	mynas.quickconnect.to 或 http://diskstation:5000
+Is “{}” your QuickConnect ID? Gamp signs in there only if you say so.	“{}”是你的 QuickConnect ID 吗？只有你确认后，Gamp 才会在那里登录。
+Yes, it's mine	是，是我的
 GAMP IN YOUR BROWSER: DROP MUSIC FILES OR A WINAMP SKIN HERE, OR PRESS EJECT	GAMP IN YOUR BROWSER: DROP MUSIC FILES OR A WINAMP SKIN HERE, OR PRESS EJECT
 THAT ONE IS IN THE DESKTOP APP	THAT ONE IS IN THE DESKTOP APP
 CAN'T PLAY THAT FILE IN A BROWSER	CAN'T PLAY THAT FILE IN A BROWSER
@@ -442,3 +444,4 @@ Undo playlist change	撤销播放列表更改
 PLAYLIST IS BACK	播放列表已恢复
 {} BRINGS THE LIST BACK	按 {} 恢复列表
 Really remove?	确定要移除？
+Best with https:// if the server has it. With http://, nothing proves that it's yours that answers.	如果服务器支持，最好使用 https://。使用 http:// 时，无法证明应答的是你自己的服务器。

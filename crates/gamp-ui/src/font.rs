@@ -139,13 +139,32 @@ fn glyph(c: char, px: f32, bold: bool) -> Glyph {
 
 /// Width of `text` at `px` pixels.
 pub fn measure(text: &str, px: f32, bold: bool) -> i32 {
-    text.chars()
-        .map(|c| match foreign(c) {
-            true => glyph(c, px, bold).0.advance_width,
-            false => fonts()[bold as usize].metrics(c, px).advance_width,
-        })
-        .sum::<f32>()
-        .round() as i32
+    text.chars().map(|c| advance(c, px, bold)).sum::<f32>().round() as i32
+}
+
+fn advance(c: char, px: f32, bold: bool) -> f32 {
+    match foreign(c) {
+        true => glyph(c, px, bold).0.advance_width,
+        false => fonts()[bold as usize].metrics(c, px).advance_width,
+    }
+}
+
+/// How much of `text` (in bytes) fits `max_w` with `more` pixels behind it.
+/// It looks no further than that: a title can be thousands of letters long.
+fn fitting(text: &str, px: f32, max_w: i32, bold: bool, more: f32) -> usize {
+    let mut w = more;
+    for (i, c) in text.char_indices() {
+        w += advance(c, px, bold);
+        if w.round() as i32 > max_w {
+            return i;
+        }
+    }
+    text.len()
+}
+
+/// Whether `text` fits `max_w`.
+pub fn fits(text: &str, px: f32, max_w: i32, bold: bool) -> bool {
+    fitting(text, px, max_w, bold, 0.0) == text.len()
 }
 
 #[inline]
@@ -215,18 +234,27 @@ pub fn draw(frame: &mut Frame, x: i32, y: i32, text: &str, px: f32, color: [u8; 
 
 /// `text` shortened with "…" to fit `max_w`.
 pub fn ellipsize(text: &str, px: f32, max_w: i32, bold: bool) -> String {
-    if measure(text, px, bold) <= max_w {
+    if fits(text, px, max_w, bold) {
         return text.to_owned();
     }
-    let mut s: String = text.to_owned();
-    while !s.is_empty() && measure(&format!("{s}…"), px, bold) > max_w {
-        s.pop();
-    }
-    format!("{s}…")
+    format!("{}…", &text[..fitting(text, px, max_w, bold, advance('…', px, bold))])
 }
 
 #[cfg(test)]
 mod tests {
+    /// A title of a hundred thousand letters is cut as fast as a short one, and as before.
+    #[test]
+    fn a_long_title_is_cut_at_once() {
+        let long = "Ab cW".repeat(20_000);
+        let t = std::time::Instant::now();
+        let cut = super::ellipsize(&long, 9.0, 200, false);
+        crate::library_window::wrap(&long.replace(' ', ""), 300);
+        assert!(t.elapsed().as_secs() < 3, "{:?}", t.elapsed());
+        let next = format!("{}…", &long[..cut.len() - '…'.len_utf8() + 1]);
+        assert!(super::measure(&cut, 9.0, false) <= 200 && super::measure(&next, 9.0, false) > 200, "{cut}");
+        assert_eq!(super::ellipsize("Short", 9.0, 200, false), "Short");
+    }
+
     /// Polish, Turkish and Dutch are written with the font Gamp carries.
     #[test]
     fn the_built_in_font_has_the_latin_languages_letters() {

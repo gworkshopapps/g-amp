@@ -39,7 +39,7 @@ playlists, CUE sheets, `.wsz` skins, and `.eqf` and `.q1` equalizer presets.
 | **Plex** | Sign in with Plex. Every server on your account is added, with its home and away addresses. |
 | **Jellyfin / Emby** | Server address, user name and password. |
 | **Navidrome, Airsonic, Gonic, Ampache, LMS** (any Subsonic API server) | Server address, user name and password. |
-| **Synology Audio Station** | Your QuickConnect ID (or the DSM address, `http://nas:5000`), user, password, and two-step code if you use one. With QuickConnect, Gamp finds the NAS at home and away by itself. |
+| **Synology Audio Station** | Your QuickConnect address, `mynas.quickconnect.to` (or the DSM address, `http://nas:5000`), user, password, and two-step code if you use one. With QuickConnect, Gamp finds the NAS at home and away by itself. |
 | **WebDAV** (Synology WebDAV Server, Nextcloud, ownCloud, pCloud, QNAP...) | Folder address, user name and password. |
 | **DLNA / UPnP** (Synology Media Server, minidlna, routers, Windows Media sharing) | Nothing. Servers on your network appear by themselves. |
 | **Dropbox, Google Drive, OneDrive** | Their desktop app, signed in. Gamp finds the folder by itself and plays from it; songs download as you play them. |
