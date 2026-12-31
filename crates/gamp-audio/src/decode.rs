@@ -110,6 +110,8 @@ pub struct Media {
     skip: u64,
     /// Damaged frames in a row.
     bad: u32,
+    /// Something in it could be decoded.
+    good: bool,
     /// ReplayGain, as a factor (1.0 when the file has none).
     gain: f32,
     /// The time this file begins at (a stream's tail), and how to open
@@ -426,7 +428,7 @@ impl Source {
                     kbps,
                     seekable: seekable && duration.is_some(),
                 };
-                Ok(Source::Media(Media { track: id, params, format: Some(format), ext, ended: false, decoder, info, buf: Vec::new(), skip: 0, bad: 0, gain, start, reopen }))
+                Ok(Source::Media(Media { track: id, params, format: Some(format), ext, ended: false, decoder, info, buf: Vec::new(), skip: 0, bad: 0, good: false, gain, start, reopen }))
             }
         }
     }
@@ -456,10 +458,13 @@ impl Source {
                     Ok(Some(p)) => p,
                     Ok(None) => {
                         m.ended = true;
+                        // Every frame refused: a kind the decoder can't do, not a song without a sound.
+                        anyhow::ensure!(m.good || m.bad == 0, "nothing in it could be decoded");
                         return Ok(None);
                     }
                     Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                         m.ended = true;
+                        anyhow::ensure!(m.good || m.bad == 0, "nothing in it could be decoded");
                         return Ok(None);
                     }
                     Err(SymError::ResetRequired) => {
@@ -487,7 +492,7 @@ impl Source {
                     went = m.decoder.decode(&packet).map(|_| ());
                 }
                 match went {
-                    Ok(()) => m.bad = 0,
+                    Ok(()) => (m.bad, m.good) = (0, true),
                     // A damaged frame: skip it, as players do. The AAC and ALAC decoders
                     // call it the end of the data or not supported; only when nothing
                     // but that comes is it what it says.

@@ -119,3 +119,11 @@ fn nothing_but_bad_frames_is_an_error() {
     let (secs, how) = left(&mut Source::open(Input::stream(std::io::Cursor::new(f), Some("aac".into()))).unwrap());
     assert!(secs < 1.0 && how.is_some(), "{secs:.1} s, {how:?}");
 }
+
+/// 5.1 WavPack in floats, by ffmpeg 4.4: the decoder can't read it. Said, not passed over without a word.
+#[test]
+fn a_song_that_cannot_be_decoded_at_all_is_an_error() {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/old-5.1.wv");
+    let (secs, how) = left(&mut Source::open(Input::file(&p).unwrap()).unwrap());
+    assert!(secs > 0.04 || how.is_some(), "{secs} s, {how:?}");
+}
