@@ -2,6 +2,11 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## 0.3.60 (2026-12-30)
+
+- On Windows, Gamp could stop reacting at its very first start: it waited for an answer to a question nobody could see. Now the question shows, and Gamp keeps working while it's open.
+- On Windows, the buttons in Gamp's questions say what they do, like "Got it" and "Turn off", instead of OK and Cancel.
+
 ## 0.3.59 (2026-12-30)
 
 - Synology: a short name (like nas) is looked up only on your own network. Gamp asks before it uses it as a QuickConnect ID. A QuickConnect ID is typed as mynas.quickconnect.to.

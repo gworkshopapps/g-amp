@@ -4,7 +4,7 @@
 //! dialog is up, and winit aborts if a window changes screens meanwhile
 //! (a change of scale can't wait its turn). The answer comes back as an
 //! event. On Linux they have a thread of their own, and answer the same
-//! way. On Windows they open at once.
+//! way, and so do the questions on Windows. Its file dialogs open at once.
 
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,14 @@ pub enum Ask {
     Stats,
     /// Delete my data? (yes: delete).
     Forget,
+}
+
+impl Ask {
+    /// A question with two buttons, not a file dialog.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn is_question(&self) -> bool {
+        matches!(self, Ask::Update(_) | Ask::Stats | Ask::Forget)
+    }
 }
 
 #[derive(Debug)]
