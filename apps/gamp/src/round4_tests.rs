@@ -345,3 +345,33 @@ fn a_book_that_comes_up_by_itself_goes_on() {
         assert_eq!((a.playlist.current, a.main.elapsed >= 49.0), (2, true), "chapter 2, where it was left");
     });
 }
+
+/// The same with Next; and a place kept for a book that left the list is no other song's.
+#[test]
+fn a_book_reached_with_next_goes_on() {
+    limit(200, || {
+        let d = dir("book-skip");
+        let (file, parts) = book(&d);
+        let mut a = app(&d);
+        a.places.remember(&file.to_string_lossy(), 150.0);
+        let song = Entry::read(&wav(&d.join("song.wav"), 60));
+        a.put_entries([vec![song], parts.clone()].concat(), true);
+        assert!(until(&mut a, |a| a.main.state == PlayState::Playing && a.main.elapsed > 0.3));
+        a.step(true);
+        assert!(until(&mut a, |a| a.playlist.current == 2 && a.main.state == PlayState::Playing && (49.0..70.0).contains(&a.main.elapsed)), "row {}, {:.1} s", a.playlist.current, a.main.elapsed);
+        // Previous goes to the chapter before, from its start.
+        a.step(false);
+        assert!(until(&mut a, |a| a.playlist.current == 1 && a.main.state == PlayState::Playing && (0.1..30.0).contains(&a.main.elapsed)), "row {}, {:.1} s", a.playlist.current, a.main.elapsed);
+
+        let mut a = app(&d);
+        a.places.remember(&file.to_string_lossy(), 150.0);
+        let mut talk = Entry::read(&wav(&d.join("talk.wav"), 200));
+        talk.spoken = true;
+        a.places.remember(&talk.file_key(), 90.0);
+        a.lib_sent(parts, true);
+        a.menu_action("pl:clear", None);
+        a.lib_sent(vec![talk], true);
+        a.play();
+        assert!(until(&mut a, |a| a.main.state == PlayState::Playing && a.main.elapsed > 89.0), "{:.1} s", a.main.elapsed);
+    });
+}

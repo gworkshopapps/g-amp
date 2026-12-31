@@ -1049,6 +1049,10 @@ impl App {
             self.sleep_at = None;
             self.player.set_volume(self.main.volume);
         }
+        // A place kept for another row (taken off the list since) is nothing to this one.
+        if self.resume.as_ref().is_some_and(|r| r.0 != self.playlist.current || r.1 != entry.path || r.2 != entry.url) {
+            self.resume = None;
+        }
         gamp_core::sources::icy::forget();
         self.station = None;
         // The list follows the track that plays, as Winamp's did.
@@ -1623,6 +1627,11 @@ impl App {
             match self.playlist.current().map(|e| self.input_for(e)) {
                 Some(Err(e)) if play => why = Some(e),
                 _ => {
+                    // A book after something else goes on in its chapter, as when it comes up by itself.
+                    let file = |i: usize| self.playlist.entries.get(i).map(Entry::file_key);
+                    if forward && play && !self.playlist.shuffle && file(was) != file(self.playlist.current) {
+                        self.resume_chapter();
+                    }
                     self.load_row(play, skip);
                     return true;
                 }
