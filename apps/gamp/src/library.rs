@@ -829,6 +829,7 @@ impl App {
         } else if enqueue {
             // Added to an empty list: ready, not playing.
             self.playlist.set(entries);
+            self.resume_chapter();
             self.sync_playlist();
             self.update_title();
         } else {

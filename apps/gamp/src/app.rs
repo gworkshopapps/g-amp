@@ -1113,13 +1113,18 @@ impl App {
         self.queue_first(index, self.playlist.after(index));
     }
 
-    /// A book in chapters was opened: it goes on in the chapter it was left in.
-    fn resume_chapter(&mut self) {
-        let Some(first) = self.playlist.current().filter(|e| e.start == 0.0 && e.end.is_some()) else { return };
+    /// A book in chapters begins at row `i`: the row it was left in, and the place.
+    fn left_in(&self, i: usize) -> Option<(usize, f64)> {
+        let first = self.playlist.entries.get(i).filter(|e| e.start == 0.0 && e.end.is_some())?;
         let key = first.file_key();
-        let Some(at) = self.places.place(&key).filter(|_| crate::longform::keeps_place(first, None)) else { return };
+        let at = self.places.place(&key).filter(|_| crate::longform::keeps_place(first, None))?;
         let holds = |e: &Entry| e.file_key() == key && e.start <= at && e.end.is_none_or(|end| at < end);
-        if let Some(i) = self.playlist.entries.iter().position(holds).filter(|i| *i > 0) {
+        self.playlist.entries.iter().skip(i).position(holds).map(|n| (i + n, at))
+    }
+
+    /// A book in chapters was opened: it goes on in the chapter it was left in.
+    pub(crate) fn resume_chapter(&mut self) {
+        if let Some((i, at)) = self.left_in(self.playlist.current).filter(|(i, _)| *i != self.playlist.current) {
             self.playlist.pick(i);
             let e = &self.playlist.entries[i];
             self.resume = Some((i, e.path.clone(), e.url.clone(), at));
@@ -1141,6 +1146,10 @@ impl App {
         }
         for _ in 0..self.playlist.entries.len() {
             let Some(row) = next else { return false };
+            // A book that comes up after something else goes on in its chapter.
+            let other = |e: &Entry| self.playlist.entries.get(index).is_some_and(|p| p.file_key() != e.file_key());
+            let left = self.left_in(row).filter(|_| !self.playlist.shuffle && self.playlist.entries.get(row).is_some_and(other));
+            let row = left.map_or(row, |l| l.0);
             let Some(entry) = self.playlist.entries.get(row).cloned() else { return false };
             if entry.live {
                 return false;
@@ -1161,7 +1170,7 @@ impl App {
                     self.player.set_next_speed(if entry.spoken { self.speed } else { 1.0 });
                     // On Repeat it begins again, not where it was gone on with.
                     let again = self.playlist.entries.get(index).is_some_and(|e| e.file_key() == entry.file_key());
-                    let id = self.player.queue_as(key, input, if again { entry.start } else { self.begins_at(&entry) });
+                    let id = self.player.queue_as(key, input, if again { entry.start } else { left.map_or_else(|| self.begins_at(&entry), |l| l.1) });
                     self.ids.insert(id, row);
                     return true;
                 }

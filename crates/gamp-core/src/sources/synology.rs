@@ -439,7 +439,7 @@ pub async fn browse(acc: &Account, node: &str) -> Result<Listing, ApiError> {
             let mut all: Vec<&Value> = arr(&r["songs"]).iter().collect();
             all.sort_by_key(|v| {
                 let tag = &v["additional"]["song_tag"];
-                (u(&tag["disc"]).unwrap_or(0), u(&tag["track"]).filter(|n| *n > 0).unwrap_or(u64::MAX))
+                (u(&tag["disc"]).unwrap_or(0).max(1), u(&tag["track"]).filter(|n| *n > 0).unwrap_or(u64::MAX))
             });
             Listing::of(all.into_iter().map(song).collect())
         }

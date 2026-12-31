@@ -6,7 +6,7 @@ What changed in each Gamp release. Downloads are on the Releases page.
 
 A big check of all of Gamp's code. The most important of what it fixed:
 
-- Synology: songs in the playlist play again after the computer slept or the NAS restarted. The first song from any server after a sleep is no longer skipped.
+- Synology: songs in the playlist play again after the computer slept or the NAS restarted. After a sleep, the first song from Navidrome, Jellyfin, WebDAV and similar servers is no longer skipped.
 - One damaged spot in an AAC or Apple Lossless song no longer ends the song, and AAC radio stations keep playing.
 - Plex and Jellyfin: Gamp makes sure it's your own server before it signs in, also when a server sends it on to another address. A server you removed stays removed. One NAS that doesn't answer no longer holds up the others.
 - Files on a slow or sleeping drive no longer freeze Gamp's windows: covers, File Info, Favorites, skins and presets.

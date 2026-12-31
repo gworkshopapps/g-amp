@@ -263,3 +263,85 @@ fn rows_that_stay_keep_their_order() {
     assert!(!p.keep(&BTreeSet::new()));
     assert_eq!((p.current, p.entries.len()), (0, 0));
 }
+
+fn ffmpeg(args: &[&str], to: &Path) {
+    assert!(std::process::Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args).arg(to).status().unwrap().success());
+}
+
+fn book(d: &Path) -> (PathBuf, Vec<Entry>) {
+    let file = wav(&d.join("book.wav"), 300);
+    let part = |n: usize| Entry { path: file.clone(), title: format!("Chapter {}", n + 1), start: n as f64 * 100.0, end: (n < 2).then_some((n + 1) as f64 * 100.0), duration: Some(100.0), spoken: true, ..Default::default() };
+    let parts = (0..3).map(part).collect();
+    (file, parts)
+}
+
+/// Title and album corrected in an Ogg by two artists: these stay in their order.
+#[test]
+fn the_artists_keep_their_order() {
+    use lofty::config::{ParseOptions, WriteOptions};
+    use lofty::prelude::*;
+    limit(120, || {
+        let d = dir("order");
+        if fixture("probe.ogg", &d).is_none() {
+            return;
+        }
+        let mut a = app(&d);
+        let p = d.join("a.ogg");
+        ffmpeg(&["-f", "lavfi", "-i", "sine=duration=1:sample_rate=48000", "-ac", "2", "-c:a", "vorbis", "-strict", "-2"], &p);
+        let read = || lofty::ogg::VorbisFile::read_from(&mut std::fs::File::open(&p).unwrap(), ParseOptions::new()).unwrap();
+        let mut f = read();
+        let t = f.vorbis_comments_mut();
+        let keys: Vec<String> = t.items().map(|(k, _)| k.to_owned()).collect();
+        keys.iter().for_each(|k| drop(t.remove(k).count()));
+        for (k, v) in [("TITLE", "Old"), ("ARTIST", "Band"), ("ARTIST", "Guest"), ("GENRE", "Rock"), ("GENRE", "Pop"), ("ALBUM", "Old album")] {
+            t.push(k.into(), v.into());
+        }
+        f.save_to_path(&p, WriteOptions::default()).unwrap();
+        let all = |k: &str| read().vorbis_comments().get_all(k).map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(all("ARTIST"), ["Band", "Guest"]);
+        let (said, ..) = edit(&mut a, &p, &[(0, "New"), (2, "New album"), (4, "3")]);
+        let (gone, ..) = edit(&mut a, &p, &[(4, "")]);
+        assert_eq!(gone, "Saved");
+        println!("said {said}; artists {:?}, genres {:?}; the list shows {:?}", all("ARTIST"), all("GENRE"), a.playlist.entries[0].artist);
+        assert_eq!((said.as_str(), all("ARTIST"), all("GENRE")), ("Saved", vec!["Band".to_owned(), "Guest".into()], vec!["Rock".to_owned(), "Pop".into()]));
+    });
+}
+
+/// The library's Enqueue on an empty list, then Play: the book goes on where it was left.
+#[test]
+fn a_book_enqueued_and_played_goes_on() {
+    limit(200, || {
+        let d = dir("book");
+        let (file, parts) = book(&d);
+        let mut said = Vec::new();
+        for enqueue in [false, true] {
+            let mut a = app(&d);
+            a.places.remember(&file.to_string_lossy(), 150.0);
+            a.lib_sent(parts.clone(), enqueue);
+            if enqueue {
+                a.play();
+            }
+            assert!(until(&mut a, |a| a.main.state == PlayState::Playing && a.seek_wait.is_none() && a.main.elapsed > 0.5));
+            println!("enqueue {enqueue}: row {}, {:.1} s in it", a.playlist.current + 1, a.main.elapsed);
+            said.push((a.playlist.current, a.main.elapsed >= 49.0));
+        }
+        assert_eq!(said, [(1, true), (1, true)], "(row, near 50 s) with Play, and with Enqueue and Play");
+    });
+}
+
+/// A song, then a book in chapters left in its second: it comes up by itself.
+#[test]
+fn a_book_that_comes_up_by_itself_goes_on() {
+    limit(200, || {
+        let d = dir("book-next");
+        let (file, parts) = book(&d);
+        let mut a = app(&d);
+        a.places.remember(&file.to_string_lossy(), 150.0);
+        let mut all = vec![Entry::read(&wav(&d.join("song.wav"), 3))];
+        all.extend(parts);
+        a.put_entries(all, true);
+        assert!(until(&mut a, |a| a.playlist.current > 0 && a.main.state == PlayState::Playing && a.main.elapsed > 0.5));
+        println!("after the song: row {}, {:.1} s in it", a.playlist.current + 1, a.main.elapsed);
+        assert_eq!((a.playlist.current, a.main.elapsed >= 49.0), (2, true), "chapter 2, where it was left");
+    });
+}

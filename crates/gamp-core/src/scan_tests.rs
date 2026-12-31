@@ -67,3 +67,28 @@ async fn an_album_on_two_discs_is_listed_in_order() {
     let got: Vec<String> = l.items.into_iter().filter(|i| i.album == "Live round4").map(|i| i.title).collect();
     assert_eq!(got, ["D1T1", "D1T2", "D2T1", "D2T2"]);
 }
+
+/// One disc; only some of its songs say so.
+#[tokio::test]
+async fn an_album_where_only_some_songs_name_the_disc() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        store::init(std::env::temp_dir().join(format!("gamp-core-links-{}", std::process::id())), None);
+        let d = dir("disc");
+        for no in 1..=4 {
+            let n = no.to_string();
+            let mut tags = vec![("TIT2", format!("T{no}")), ("TPE1", "Band".into()), ("TALB", "Partly fx5".into()), ("TRCK", n)];
+            if no == 1 || no == 3 {
+                tags.push(("TPOS", "1/1".into()));
+            }
+            let tags: Vec<(&str, &str)> = tags.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            std::fs::write(d.join(format!("{no}.mp3")), mp3(&tags)).unwrap();
+        }
+        scan(&state().await, &[d.clone()]);
+        let l = crate::catalog::browse("local", "audio").await.unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        let got: Vec<String> = l.items.into_iter().filter(|i| i.album == "Partly fx5").map(|i| i.title).collect();
+        assert_eq!(got, ["T1", "T2", "T3", "T4"]);
+    })
+    .await
+    .unwrap();
+}

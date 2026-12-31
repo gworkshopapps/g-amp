@@ -190,6 +190,8 @@ fn save_tags(path: &std::path::Path, tags: &[String]) -> Result<(), String> {
 /// The same for Ogg, where a song can have several artists: the first, which the
 /// box shows, is changed, and the others stay (`set_artist` would drop them).
 fn apply_first(tag: &mut lofty::ogg::VorbisComments, changes: &[Change]) {
+    // (By hand: lofty's `remove` turns the order of what stays around, and with it who the first artist is.)
+    let mut items: Vec<(String, String)> = tag.take_items().collect();
     let mut others = Vec::new();
     for (i, v) in changes {
         let key = match *i {
@@ -203,12 +205,20 @@ fn apply_first(tag: &mut lofty::ogg::VorbisComments, changes: &[Change]) {
                 continue;
             }
         };
-        let had: Vec<String> = tag.remove(key).collect();
-        if !v.is_empty() {
-            [v.clone()].into_iter().chain(had.into_iter().skip(1)).for_each(|v| tag.push(key.into(), v));
+        let this = |k: &str| k.eq_ignore_ascii_case(key);
+        if v.is_empty() {
+            items.retain(|(k, _)| !this(k));
+        } else if let Some(first) = items.iter_mut().find(|(k, _)| this(k)) {
+            first.1 = v.clone();
+        } else {
+            items.push((key.into(), v.clone()));
         }
     }
+    items.iter().for_each(|(k, v)| tag.push(k.clone(), v.clone()));
     apply(tag, &others);
+    let mut now: Vec<(String, String)> = tag.take_items().collect();
+    now.sort_by_key(|n| items.iter().position(|i| i == n).unwrap_or(usize::MAX));
+    now.into_iter().for_each(|(k, v)| tag.push(k, v));
 }
 
 /// A song from Local Media is a file here, though it plays by a link.
