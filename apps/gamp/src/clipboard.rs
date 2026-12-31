@@ -5,7 +5,16 @@ pub fn get() -> Option<String> {
 }
 
 pub fn set(text: &str) {
-    if let Ok(mut c) = arboard::Clipboard::new() {
-        let _ = c.set_text(text.to_owned());
-    }
+    // Kept: on Linux the text belongs to the program it came from, and is gone with this.
+    thread_local!(static KEPT: std::cell::RefCell<Option<arboard::Clipboard>> = const { std::cell::RefCell::new(None) });
+    KEPT.with_borrow_mut(|kept| {
+        if kept.is_none() {
+            *kept = arboard::Clipboard::new().ok();
+        }
+        if let Some(c) = kept {
+            if c.set_text(text.to_owned()).is_err() {
+                *kept = None; // (a new one the next time)
+            }
+        }
+    });
 }

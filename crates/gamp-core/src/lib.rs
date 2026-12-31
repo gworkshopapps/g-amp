@@ -32,9 +32,19 @@ pub fn port() -> u16 {
     std::env::var("WINAMP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT)
 }
 
+const PORT_FILE: &str = "port";
+
+/// Where the Gamp with this data folder answers, if it is open.
+pub fn open_port(data: &std::path::Path) -> u16 {
+    let noted = || std::fs::read_to_string(data.join(PORT_FILE)).ok()?.trim().parse().ok();
+    if std::env::var_os("WINAMP_PORT").is_some() { port() } else { noted().unwrap_or_else(port) }
+}
+
 /// Opens the data folder, starts the local server (with `page` serving
-/// everything that isn't an API route) and rescans the library.
-pub async fn start_server(data: PathBuf, documents: Option<PathBuf>, page: axum::Router) -> anyhow::Result<u16> {
+/// everything that isn't an API route) and rescans the library. `any`: on
+/// whatever port is free when somebody else has `port`; its number is kept in
+/// the data folder, for `gamp <command>` and the next start (see `open_port`).
+pub async fn start_server(data: PathBuf, documents: Option<PathBuf>, page: axum::Router, port: u16, any: bool) -> anyhow::Result<u16> {
     store::init(data, documents);
     // Sign-ins Gamp no longer has (0.3.0's own-app Spotify library and
     // SoundCloud API keys): their refresh tokens shouldn't linger.
@@ -46,8 +56,17 @@ pub async fn start_server(data: PathBuf, documents: Option<PathBuf>, page: axum:
         sources::keep_safe().await;
         spotify::keep_safe().await;
     });
-    let port = port();
-    let listener = server::serve(port).await.map_err(|e| anyhow::anyhow!("Port {port} is already in use ({e}). Is Gamp already open?"))?;
+    let listener = match server::serve(port).await {
+        Err(e) if any => {
+            log::warn!("port {port} is taken ({e}): on another one");
+            server::serve(0).await?
+        }
+        l => l.map_err(|e| anyhow::anyhow!("Port {port} is already in use ({e}). Is Gamp already open?"))?,
+    };
+    let given = port;
+    let port = listener.local_addr()?.port();
+    let note = store::data_dir().join(PORT_FILE);
+    let _ = if port == given { std::fs::remove_file(&note) } else { std::fs::write(&note, port.to_string()) };
     spotify::set_app_origin(format!("http://{}:{port}", server::HOST));
     // Pick up music added since last time. Unchanged files are skipped,
     // so this is cheap.
@@ -93,6 +112,13 @@ pub fn adopt_old_data(data: &std::path::Path) {
     let _ = std::fs::remove_dir_all(&new);
     if let Err(e) = copy(&old, &new).and_then(|_| std::fs::rename(&new, data)) {
         log::warn!("couldn't bring over the old settings: {e}");
+    }
+}
+
+/// The old app's folder too, or the next start would bring it all back.
+pub fn forget_old_data(data: &std::path::Path) {
+    if let Some(old) = data.parent().map(|p| p.join("rocks.winamphub.player")) {
+        let _ = std::fs::remove_dir_all(old);
     }
 }
 

@@ -783,13 +783,14 @@ impl App {
     /// Puts tracks in the playlist (replacing it, or at the end).
     pub fn lib_send(&mut self, items: Vec<Item>, enqueue: bool) {
         let books = matches!(&self.lib.page, Page::List { sid, node, .. } if sid == "local" && node == "books");
-        let entries: Vec<Entry> = items
+        // (Favorites and books are read from their files.)
+        let work = move || -> Vec<Entry> { items
             .into_iter()
             .filter(is_playable)
             .filter(|i| i.info != gamp_core::soundcloud_web::PROTECTED)
             .flat_map(|i| {
                 // A loose file favorited from the playlist.
-                let Some(url) = i.url.clone() else { return self.favorite_entry(&i).into_iter().collect() };
+                let Some(url) = i.url.clone() else { return App::favorite_entry(&i).into_iter().collect() };
                 // An audiobook of this computer's library plays as a file: it opens in chapters.
                 let path = std::path::Path::new(&i.info);
                 if url.starts_with("/media/local/") && (books || gamp_core::catalog::is_book(path, "")) && path.is_file() {
@@ -805,8 +806,11 @@ impl App {
                 e.spoken = e.url.as_deref().is_some_and(crate::longform::spoken_url);
                 vec![e]
             })
-            .take(5000)
-            .collect();
+            .collect() };
+        self.soon(work, move |app, entries| app.lib_sent(entries, enqueue));
+    }
+
+    fn lib_sent(&mut self, entries: Vec<Entry>, enqueue: bool) {
         if entries.is_empty() {
             self.lib.view.status = "Open it to play what's inside.".into();
             return;

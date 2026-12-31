@@ -28,6 +28,9 @@ pub enum Ask {
     Stats,
     /// Delete my data? (yes: delete).
     Forget,
+    /// This one couldn't be shown (Linux, with nothing to show it with).
+    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+    Unasked(Box<Ask>),
 }
 
 impl Ask {
@@ -48,21 +51,30 @@ pub struct Answer {
 }
 
 /// Two buttons with their own words. Closed any other way, it's a no.
-#[cfg(not(target_os = "macos"))]
-fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> bool {
+#[cfg(windows)]
+fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> Option<bool> {
     use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
     let level = if warning { MessageLevel::Warning } else { MessageLevel::Info };
     let answer = MessageDialog::new().set_level(level).set_title(title).set_description(text).set_buttons(MessageButtons::OkCancelCustom(yes.into(), no.into())).show();
-    matches!(answer, MessageDialogResult::Ok | MessageDialogResult::Yes) || answer == MessageDialogResult::Custom(yes.into())
+    Some(matches!(answer, MessageDialogResult::Ok | MessageDialogResult::Yes) || answer == MessageDialogResult::Custom(yes.into()))
+}
+
+/// GNOME's and KDE's own programs show it. None: neither is there.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> Option<bool> {
+    use std::process::Command;
+    let zenity = Command::new("zenity").args(["--no-markup", "--question", "--title", title, "--text", text, "--ok-label", yes, "--cancel-label", no, "--icon", if warning { "dialog-warning" } else { "dialog-information" }]).output();
+    let kdialog = || Command::new("kdialog").args(["--title", title, "--yes-label", yes, "--no-label", no, if warning { "--warningyesno" } else { "--yesno" }, text]).output();
+    zenity.or_else(|_| kdialog()).map(|o| o.status.success()).map_err(|e| log::warn!("no zenity and no kdialog to ask with: {e}")).ok()
 }
 
 /// The same as a window of Gamp's own: rfd lets the system show it, where it
 /// stays open when Gamp closes, and holds up everything in Gamp meanwhile.
 #[cfg(target_os = "macos")]
-fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> bool {
+fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> Option<bool> {
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle};
     use objc2_foundation::NSString;
-    let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return Some(false) };
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(if warning { NSAlertStyle::Warning } else { NSAlertStyle::Informational });
     alert.setMessageText(&NSString::from_str(title));
@@ -70,7 +82,7 @@ fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> bool
     alert.addButtonWithTitle(&NSString::from_str(yes));
     // Escape says no, whatever the button is called.
     alert.addButtonWithTitle(&NSString::from_str(no)).setKeyEquivalent(&NSString::from_str("\u{1b}"));
-    alert.runModal() == NSAlertFirstButtonReturn
+    Some(alert.runModal() == NSAlertFirstButtonReturn)
 }
 
 /// Windows: the open question comes to the front of Gamp's own windows, which
@@ -111,7 +123,7 @@ pub fn run(ask: Ask, data: &Path) -> Answer {
         let _ = std::fs::create_dir_all(&dir);
         one(FileDialog::new().set_title(title).set_directory(&dir).add_filter(kind, &[ext]).set_file_name(name).save_file())
     };
-    let mut yes = false;
+    let mut answer = Some(false);
     let paths = match &ask {
         Ask::OpenFiles { .. } => FileDialog::new()
             .set_title(t("Open files"))
@@ -127,18 +139,20 @@ pub fn run(ask: Ask, data: &Path) -> Answer {
         Ask::SavePlaylist => save(t("Save playlist"), "playlists", t("M3U playlist"), "m3u8", &format!("{}.m3u8", t("My playlist"))),
         Ask::SavePreset => save(t("Save equalizer preset"), "presets", t("Winamp EQ preset"), "eqf", &format!("{}.eqf", t("My preset"))),
         Ask::Update(text) => {
-            yes = question(false, t("A new Gamp is out"), text, t("Update now"), t("Later"));
+            answer = question(false, t("A new Gamp is out"), text, t("Update now"), t("Later"));
             Vec::new()
         }
+        Ask::Unasked(_) => Vec::new(),
         Ask::Stats | Ask::Forget => {
             let (warning, title, text, ok, no) = if matches!(ask, Ask::Stats) {
                 (false, t("Usage and problem reports"), format!("{}\n\n{}", t("To make Gamp better, it counts each time it opens (with its version, your system and language) and sends a short report when something goes wrong: the error message, Gamp's version and your system. Never your music, file names, accounts or addresses, and nothing that says who sent it. Problem reports are kept for 30 days."), t("Options › Help improve Gamp: send usage and problem reports turns this off, and Options › Delete my data… erases what Gamp keeps on this computer.")), t("Got it"), t("Turn off"))
             } else {
                 (true, t("Delete my data"), t("Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.").to_string(), t("Delete"), t("Cancel"))
             };
-            yes = question(warning, title, &text, ok, no);
+            answer = question(warning, title, &text, ok, no);
             Vec::new()
         }
     };
-    Answer { ask, paths, yes }
+    let ask = if answer.is_some() { ask } else { Ask::Unasked(Box::new(ask)) };
+    Answer { ask, paths, yes: answer == Some(true) }
 }

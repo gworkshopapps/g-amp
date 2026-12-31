@@ -250,6 +250,10 @@ impl Win {
 
     /// The system moved the window to `p`.
     pub fn moved(&mut self, p: PhysicalPosition<i32>) {
+        // Where Windows keeps minimized windows: not a place to come back to.
+        if (p.x, p.y) == (-32000, -32000) {
+            return;
+        }
         let sf = self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0);
         self.pos = desk_pos(p, sf);
         self.seen = Some(self.pos);

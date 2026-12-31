@@ -394,6 +394,10 @@ impl App {
                     }
                 }
                 Msg::Checked(Err(e), said) => {
+                    if self.update_now {
+                        eprintln!("Can't check for updates: {e}");
+                        self.quit = true;
+                    }
                     if said {
                         self.say_f("CAN'T CHECK FOR UPDATES: {}", &[&e]);
                     }

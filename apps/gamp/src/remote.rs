@@ -41,6 +41,7 @@ const JOBS: &[(&str, &str, &str, &str)] = &[
 const OFF: &str = "AI assistants are off. Turn on Options › Let AI assistants control Gamp in Gamp first.";
 
 const CLOSING: &str = "Gamp is closing.";
+const OTHER: &str = "That Gamp belongs to somebody else on this computer.";
 
 fn usage() -> String {
     let mut s = String::from("Gamp from the command line (Gamp must be open).\n\nUsage: gamp <command> [--json]\n\n");
@@ -80,7 +81,8 @@ impl App {
             "prev" => self.step(false),
             "volume" => {
                 if let Some(v) = a["level"].as_f64() {
-                    self.set_volume((v / 100.0) as f32, true);
+                    self.set_volume((v / 100.0) as f32, false);
+                    self.say_f("VOLUME: {}%", &[&(self.main.volume * 100.0).round()]);
                 }
                 return Ok(json!({ "volume": (self.main.volume * 100.0).round() }));
             }
@@ -194,6 +196,12 @@ pub fn route(proxy: Option<EventLoopProxy<UserEvent>>) -> axum::Router {
         post(move |Json(b): Json<Value>| {
             let proxy = proxy.clone();
             async move {
+                // Everybody signed in on this computer reaches the port: only the
+                // Gamp with the same data folder is the asker's own.
+                let real = |s: &str| paths::path(s).canonicalize().unwrap_or_else(|_| paths::path(s));
+                if b["data"].as_str().is_some_and(|d| real(d) != real(&paths::text(&gamp_core::store::data_dir()))) {
+                    return Json(json!({ "other": true, "error": OTHER }));
+                }
                 let Some(p) = proxy else { return Json(json!({ "error": "Gamp isn't ready." })) };
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let ev = UserEvent::Remote { cmd: b["cmd"].as_str().unwrap_or("").to_owned(), args: b["args"].clone(), mcp: b["mcp"].as_bool().unwrap_or(true), reply: tx };
@@ -214,44 +222,73 @@ pub fn route(proxy: Option<EventLoopProxy<UserEvent>>) -> axum::Router {
 
 enum Fail {
     NotOpen,
+    /// Something else answers there: another program, or somebody else's Gamp.
+    Strange,
     No(String),
 }
 
 fn call(cmd: &str, args: Value, mcp: bool) -> Result<Value, Fail> {
-    let url = format!("http://{}:{}/api/remote", gamp_core::server::HOST, gamp_core::port());
+    let data = crate::app::data_dir();
+    match call_at(gamp_core::open_port(&data), &data, cmd, args, mcp) {
+        Err(Fail::Strange) => Err(Fail::NotOpen), // ours isn't
+        r => r,
+    }
+}
+
+fn call_at(port: u16, data: &std::path::Path, cmd: &str, args: Value, mcp: bool) -> Result<Value, Fail> {
+    let url = format!("http://{}:{port}/api/remote", gamp_core::server::HOST);
     let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| Fail::No(e.to_string()))?;
-    let r: Value = client.post(url).json(&json!({ "cmd": cmd, "args": args, "mcp": mcp })).send().and_then(|r| r.error_for_status()?.json()).map_err(|_| Fail::NotOpen)?;
+    let r: Value = client.post(url).json(&json!({ "cmd": cmd, "args": args, "mcp": mcp, "data": paths::text(data) })).send().and_then(|r| r.error_for_status()?.json()).map_err(|e| if e.is_connect() { Fail::NotOpen } else { Fail::Strange })?;
+    if r["other"] == true {
+        return Err(Fail::Strange);
+    }
     match (r.get("ok"), r["error"].as_str()) {
         (Some(v), _) => Ok(v.clone()),
         (None, Some(e)) => Err(Fail::No(e.to_owned())),
-        // Another program has the port.
-        (None, None) => Err(Fail::NotOpen),
+        (None, None) => Err(Fail::Strange),
     }
 }
 
 /// Whether the open Gamp took it. Busy (a big folder to read), or a file that isn't
 /// there: it's still open, and a second one would play over it.
-fn taken(answer: Result<Value, Fail>) -> bool {
+fn taken(answer: Result<Value, Fail>) -> Open {
     match answer {
-        Ok(_) => true,
-        Err(Fail::No(e)) => e != CLOSING,
-        Err(Fail::NotOpen) => false,
+        Err(Fail::No(e)) if e == CLOSING => Open::Nobody,
+        Ok(_) | Err(Fail::No(_)) => Open::Took,
+        Err(Fail::NotOpen) => Open::Nobody,
+        Err(Fail::Strange) => Open::Strange,
     }
+}
+
+/// Who is on the port when Gamp starts.
+#[derive(Debug, PartialEq)]
+pub enum Open {
+    /// This person's Gamp, which took the files.
+    Took,
+    /// Nobody, or it is closing.
+    Nobody,
+    /// Another program, or somebody else's Gamp.
+    Strange,
 }
 
 /// Gives `files` to the Gamp that's already open (with none, its windows
 /// come forward). False when there isn't one. Two at once would play over
 /// each other and save over each other's playlist.
-pub fn hand_over(files: &[PathBuf]) -> bool {
+pub fn hand_over(files: &[PathBuf]) -> Open {
+    let data = crate::app::data_dir();
+    hand_over_at(gamp_core::open_port(&data), &data, files)
+}
+
+pub fn hand_over_at(port: u16, data: &std::path::Path, files: &[PathBuf]) -> Open {
     // Nobody on the port: no wait for an answer that won't come.
-    if std::net::TcpListener::bind((gamp_core::server::HOST, gamp_core::port())).is_ok() {
-        return false;
+    if std::net::TcpListener::bind((gamp_core::server::HOST, port)).is_ok() {
+        return Open::Nobody;
     }
     if files.is_empty() {
-        return taken(call("show", json!({}), false));
+        return taken(call_at(port, data, "show", json!({}), false));
     }
     let items: Vec<String> = files.iter().map(|f| paths::text(&std::path::absolute(f).unwrap_or_else(|_| f.clone()))).collect();
-    taken(call("open", json!({ "items": items, "batch": true }), false))
+    taken(call_at(port, data, "open", json!({ "items": items, "batch": true }), false))
 }
 
 /// `gamp <command> ...`: runs it and gives the exit code; `None` when the
@@ -340,7 +377,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
                 }
             }
         }
-        Err(Fail::NotOpen) => {
+        Err(Fail::NotOpen | Fail::Strange) => {
             eprintln!("Gamp isn't open. Start Gamp, then try again.");
             Some(3)
         }
@@ -426,7 +463,7 @@ fn mcp() -> i32 {
                     match call(name, if args.is_null() { json!({}) } else { args }, true) {
                         Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_default(), false),
                         Err(Fail::No(e)) => (e, true),
-                        Err(Fail::NotOpen) => ("Gamp isn't open. Ask the person to start it.".into(), true),
+                        Err(Fail::NotOpen | Fail::Strange) => ("Gamp isn't open. Ask the person to start it.".into(), true),
                     }
                 };
                 Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": error }))
@@ -467,8 +504,10 @@ mod tests {
     #[test]
     fn a_busy_gamp_is_still_an_open_one() {
         let no = |e: &str| Err(Fail::No(e.into()));
-        assert!(taken(Ok(json!({}))) && taken(no("Gamp didn't answer.")) && taken(no("Not found: /x.mp3")));
-        assert!(!taken(no(CLOSING)) && !taken(Err(Fail::NotOpen)));
+        for a in [Ok(json!({})), no("Gamp didn't answer."), no("Not found: /x.mp3")] {
+            assert_eq!(taken(a), Open::Took);
+        }
+        assert_eq!([taken(no(CLOSING)), taken(Err(Fail::NotOpen)), taken(Err(Fail::Strange))], [Open::Nobody, Open::Nobody, Open::Strange]);
     }
 
     #[test]

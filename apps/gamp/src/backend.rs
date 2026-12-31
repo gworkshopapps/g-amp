@@ -80,6 +80,11 @@ impl Drop for Backend {
 
 impl Backend {
     pub fn start(data: std::path::PathBuf, proxy: Option<EventLoopProxy<UserEvent>>) -> anyhow::Result<Backend> {
+        Backend::start_on(data, proxy, gamp_core::port(), false)
+    }
+
+    /// `any`: on another port when somebody else has this one.
+    pub fn start_on(data: std::path::PathBuf, proxy: Option<EventLoopProxy<UserEvent>>, port: u16, any: bool) -> anyhow::Result<Backend> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("gamp-net").build()?;
         gamp_core::adopt_old_data(&data);
         gamp_core::shell::set_shell("floating");
@@ -91,7 +96,7 @@ impl Backend {
             }));
         }
         let routes = page(proxy.clone());
-        let port = rt.block_on(async move { gamp_core::start_server(data, None, routes).await })?;
+        let port = rt.block_on(async move { gamp_core::start_server(data, None, routes, port, any).await })?;
         let (tx, rx) = mpsc::channel();
         Ok(Backend { rt: std::mem::ManuallyDrop::new(rt), port, tx, rx, proxy })
     }

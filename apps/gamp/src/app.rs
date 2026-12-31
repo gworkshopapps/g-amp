@@ -236,6 +236,8 @@ pub struct App {
     pub(crate) last_save: Instant,
     /// Dialogs that are open (Linux: Gamp goes on meanwhile).
     asking: Vec<std::mem::Discriminant<Ask>>,
+    /// Work on files, going on beside the windows (see `beside`).
+    jobs: Vec<Job>,
     /// Something may have changed: saved at this time.
     pub(crate) save_due: Option<Instant>,
     /// The last click or key: the display keeps up for a while after it,
@@ -280,6 +282,13 @@ fn reports(told: bool, off: bool, words: bool) -> Reports {
         (false, false) => Reports::Ask,
     }
 }
+
+/// Asks whether its work is done, and takes the answer; true when it is over.
+type Job = Box<dyn FnMut(&mut App) -> bool>;
+
+/// So long the windows wait for work on files, which mostly takes less: then
+/// it is as if it were done on the spot. (Tests want to see it done.)
+const GRACE: Duration = Duration::from_millis(if cfg!(test) { 3000 } else { 120 });
 
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("WINAMP_DATA") {
@@ -420,6 +429,7 @@ impl App {
             session: None,
             last_save: Instant::now(),
             asking: Vec::new(),
+            jobs: Vec::new(),
             save_due: None,
             stirred: Instant::now(),
             menu_opened: Instant::now(),
@@ -1111,6 +1121,8 @@ impl App {
     /// Files are read on another thread: a big folder, or a slow drive, takes
     /// its time without holding up the window (see `open_poll`).
     pub fn open_files(&mut self, paths: Vec<PathBuf>, replace: bool) -> bool {
+        // Whole paths: `gamp song.mp3` is kept, and next time started from elsewhere.
+        let paths: Vec<PathBuf> = paths.into_iter().map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
         if let Some(skin) = paths.iter().find(|p| p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "wsz" | "zip"))) {
             self.load_skin(Some(skin.clone()));
             return false;
@@ -1175,7 +1187,7 @@ impl App {
     fn opened(&mut self, entries: Vec<Entry>, replace: bool, lists: bool) -> bool {
         if entries.is_empty() {
             if lists {
-                self.main.message = Some(tm("EMPTY PLAYLIST").into());
+                self.say("EMPTY PLAYLIST");
             }
             return false;
         }
@@ -1274,7 +1286,7 @@ impl App {
                 });
                 self.mark_all();
             }
-            Err(e) => self.main.message = Some(tmf("NOT A SKIN: {}", &[&e])),
+            Err(e) => self.say_f("NOT A SKIN: {}", &[&e]),
         }
     }
 
@@ -1351,6 +1363,7 @@ impl App {
     fn forget_everything(&mut self) {
         crate::stats::forget_old(&self.stats_id);
         gamp_core::vault::forget();
+        gamp_core::forget_old_data(&self.data_dir);
         if std::fs::remove_dir_all(&self.data_dir).is_err() && self.data_dir.exists() {
             // Something held a file open: show the folder so it can go by hand.
             crate::backend::open_in_browser(&crate::media::file_url(&self.data_dir));
@@ -1399,6 +1412,13 @@ impl App {
                 }
             }
             Ask::Forget if a.yes => self.forget_everything(),
+            // Nothing to show it with: no answer, so nothing is taken for one.
+            Ask::Unasked(ask) => {
+                self.asking.retain(|k| *k != std::mem::discriminant(&*ask));
+                if !matches!(*ask, Ask::Stats) {
+                    self.say("CAN'T ASK: INSTALL ZENITY");
+                }
+            }
             _ => {}
         }
         self.mark_all();
@@ -1820,7 +1840,46 @@ impl App {
     }
 
     /// Animation and housekeeping, about 30 times a second while busy.
+    /// Does `work` on a thread of its own and hands its answer to `done`: a
+    /// drive that sleeps or is gone must not hold up the windows.
+    pub(crate) fn beside<R: Send + 'static>(&mut self, wait: Duration, work: impl FnOnce() -> R + Send + 'static, done: impl FnOnce(&mut App, R) + 'static) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+            crate::backend::wake();
+        });
+        match rx.recv_timeout(wait) {
+            Ok(r) => done(self, r),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+            Err(_) => {
+                let mut done = Some(done);
+                self.jobs.push(Box::new(move |app| match rx.try_recv() {
+                    Ok(r) => {
+                        if let Some(done) = done.take() {
+                            done(app, r);
+                        }
+                        true
+                    }
+                    Err(e) => e == std::sync::mpsc::TryRecvError::Disconnected,
+                }));
+            }
+        }
+    }
+
+    /// `beside`, with the usual moment to be done on the spot.
+    pub(crate) fn soon<R: Send + 'static>(&mut self, work: impl FnOnce() -> R + Send + 'static, done: impl FnOnce(&mut App, R) + 'static) {
+        self.beside(GRACE, work, done);
+    }
+
+    pub(crate) fn jobs_tick(&mut self) {
+        let mut jobs = std::mem::take(&mut self.jobs);
+        jobs.retain_mut(|j| !j(self));
+        jobs.append(&mut self.jobs); // begun meanwhile
+        self.jobs = jobs;
+    }
+
     pub fn tick(&mut self) {
+        self.jobs_tick();
         self.focus_tick();
         self.keep_docked();
         self.poll_audio();
@@ -2390,8 +2449,14 @@ impl App {
             (PlMenu::Remove, 2) => self.remove_selected(),
             (PlMenu::Remove, 3) => {
                 // Remove files that are gone.
-                let keep: BTreeSet<usize> = (0..n).filter(|i| self.playlist.entries[*i].url.is_some() || self.playlist.entries[*i].path.exists()).collect();
-                self.keep_only(keep);
+                let mut files: Vec<PathBuf> = self.playlist.entries.iter().filter(|e| e.url.is_none()).map(|e| e.path.clone()).collect();
+                files.sort();
+                files.dedup();
+                let work = move || -> std::collections::HashSet<PathBuf> { files.into_iter().filter(|p| !p.exists()).collect() };
+                self.soon(work, |app, gone| {
+                    let keep = app.playlist.entries.iter().enumerate().filter(|(_, e)| e.url.is_some() || !gone.contains(&e.path)).map(|(i, _)| i).collect();
+                    app.keep_only(keep);
+                });
             }
             (PlMenu::Select, 0) => self.pl.selected = (0..n).filter(|i| !self.pl.selected.contains(i)).collect(),
             (PlMenu::Select, 1) => self.pl.selected.clear(),
@@ -2467,7 +2532,7 @@ impl App {
     }
 
     /// A loose file (or a CUE track, a chapter) that was favorited from the playlist.
-    pub(crate) fn favorite_entry(&self, i: &gamp_core::sources::Item) -> Option<Entry> {
+    pub(crate) fn favorite_entry(i: &gamp_core::sources::Item) -> Option<Entry> {
         if let Some(path) = i.id.strip_prefix("file\u{1f}") {
             return Some(Entry::read(std::path::Path::new(path)));
         }
@@ -2559,12 +2624,12 @@ impl App {
         let path = gamp_core::store::data_dir().join("playlist.html");
         match std::fs::write(&path, page) {
             Ok(()) => {
-                self.main.message = Some(tmf("HTML PLAYLIST: {} TRACKS", &[&self.playlist.entries.len()]));
+                self.say_f("HTML PLAYLIST: {} TRACKS", &[&self.playlist.entries.len()]);
                 if !cfg!(test) {
                     crate::backend::open_in_browser(&crate::media::file_url(&path));
                 }
             }
-            Err(e) => self.main.message = Some(tmf("COULDN'T WRITE {}: {}", &[&path.display(), &e]).to_uppercase()),
+            Err(e) => self.say_f("COULDN'T WRITE {}: {}", &[&path.display(), &e]),
         }
     }
 
@@ -2572,21 +2637,22 @@ impl App {
     /// the selected files (all files when nothing is selected).
     fn reread_selected(&mut self) {
         let which: Vec<usize> = if self.pl.selected.is_empty() { (0..self.playlist.entries.len()).collect() } else { self.pl.selected.iter().copied().collect() };
-        let mut n = 0;
-        for i in which {
-            let Some(e) = self.playlist.entries.get(i) else { continue };
-            if e.url.is_some() || !e.path.exists() {
-                continue;
+        // A CUE track or a chapter has its own title and length; the file's aren't its.
+        let files: Vec<(PathBuf, bool)> = which.iter().filter_map(|i| self.playlist.entries.get(*i)).filter(|e| e.url.is_none()).map(|e| (e.path.clone(), e.start == 0.0 && e.end.is_none())).collect();
+        let work = move || -> Vec<(PathBuf, Option<Entry>)> { files.into_iter().filter(|(p, _)| p.exists()).map(|(p, whole)| (p.clone(), whole.then(|| Entry::read(&p)))).collect() };
+        self.soon(work, |app, read| {
+            let n = read.len();
+            // By the file: the list may have changed since.
+            let fresh: std::collections::HashMap<PathBuf, Entry> = read.into_iter().filter_map(|(p, e)| Some((p, e?))).collect();
+            for e in app.playlist.entries.iter_mut().filter(|e| e.url.is_none() && e.start == 0.0 && e.end.is_none()) {
+                if let Some(f) = fresh.get(&e.path) {
+                    *e = Entry { spoken: e.spoken, ..f.clone() };
+                }
             }
-            // A CUE track or a chapter has its own title and length; the file's aren't its.
-            if e.start == 0.0 && e.end.is_none() {
-                self.playlist.entries[i] = Entry { spoken: e.spoken, ..Entry::read(&e.path) };
-            }
-            n += 1;
-        }
-        self.main.message = Some(tmf(if n == 1 { "READ INFO ON {} FILE" } else { "READ INFO ON {} FILES" }, &[&n]));
-        self.update_title();
-        self.sync_playlist();
+            app.say_f(if n == 1 { "READ INFO ON {} FILE" } else { "READ INFO ON {} FILES" }, &[&n]);
+            app.update_title();
+            app.sync_playlist();
+        });
     }
 
     fn sort_playlist(&mut self, how: playlist::Sort) {
@@ -3056,7 +3122,7 @@ impl App {
 
     pub fn menu_action(&mut self, id: &str, _el: Option<&ActiveEventLoop>) {
         match id {
-            "about" => self.main.message = Some(format!("GAMP {} - FILLINTHE/G-AMP", env!("CARGO_PKG_VERSION"))),
+            "about" => self.say(concat!("GAMP ", env!("CARGO_PKG_VERSION"), " - FILLINTHE/G-AMP")),
             // The guide lives on the website, so it stays current.
             "help" => crate::backend::open_in_browser(&match gamp_ui::lang::code() {
                 "en" => "https://gampapp.com/manual/".to_string(),

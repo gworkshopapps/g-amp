@@ -16,6 +16,17 @@ pub struct Media {
 }
 
 impl Media {
+    /// The song, for the system's Now Playing.
+    fn tell(&mut self, e: &crate::playlist::Entry, cover: Option<&str>) {
+        let _ = self.controls.set_metadata(MediaMetadata {
+            title: Some(&e.title),
+            artist: (!e.artist.is_empty()).then_some(e.artist.as_str()),
+            album: None,
+            duration: e.duration.and_then(|d| Duration::try_from_secs_f64(d).ok()),
+            cover_url: cover,
+        });
+    }
+
     pub fn start(window: Option<&winit::window::Window>) -> Option<Media> {
         #[allow(unused_mut)]
         let mut hwnd = None;
@@ -80,20 +91,15 @@ impl App {
             }
         }
         let Some(m) = self.media.as_mut() else { return };
+        let mut look_for_cover = None;
         let entry = self.playlist.current().cloned();
         let title = entry.as_ref().map(|e| e.display()).unwrap_or_default();
         let state = self.main.state as u8;
         // Metadata when the song changes; position now and then.
         if m.shown.0 != title {
             if let Some(e) = &entry {
-                let cover = cover(e);
-                let _ = m.controls.set_metadata(MediaMetadata {
-                    title: Some(&e.title),
-                    artist: (!e.artist.is_empty()).then_some(e.artist.as_str()),
-                    album: None,
-                    duration: e.duration.and_then(|d| Duration::try_from_secs_f64(d).ok()),
-                    cover_url: cover.as_deref(),
-                });
+                m.tell(e, None);
+                look_for_cover = Some(e.clone());
             }
         }
         if m.shown != (title.clone(), state) || self.main.state == gamp_ui::main_window::PlayState::Playing && self.media_at.elapsed() > Duration::from_secs(5) {
@@ -106,6 +112,16 @@ impl App {
             let _ = m.controls.set_playback(playback);
             m.shown = (title, state);
             self.media_at = std::time::Instant::now();
+        }
+        // Read from the song: beside, it may be on a drive that sleeps.
+        if let Some(e) = look_for_cover {
+            let song = e.clone();
+            self.beside(Duration::ZERO, move || cover(&song), move |app, cover| {
+                let still = app.playlist.current().is_some_and(|now| now.key() == e.key());
+                if let (Some(m), Some(c), true) = (app.media.as_mut(), cover, still) {
+                    m.tell(&e, Some(&c));
+                }
+            });
         }
     }
 

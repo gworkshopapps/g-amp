@@ -24,6 +24,10 @@ pub struct InfoState {
     pub path: Option<PathBuf>,
     /// The field being typed in.
     pub focus: Option<usize>,
+    /// Counts what was shown: a file read late doesn't fill in another's box.
+    pub shown: u64,
+    /// Tags on their way to a file.
+    pub saving: usize,
 }
 
 /// The editable tags, format rows and length for a file, from the file.
@@ -103,11 +107,21 @@ fn save_tags(path: &std::path::Path, tags: &[String]) -> Result<(), String> {
     let was = shown(tag);
     // (A year and a track number are numbers, or nothing.)
     let number = |i: usize, t: &str| match i {
-        tagedit::YEAR => t.parse::<u32>().map(|y| y.to_string()).unwrap_or_default(),
+        // A whole date typed there: its year.
+        tagedit::YEAR => t.split(|c: char| !c.is_ascii_digit()).filter(|n| n.len() == 4).chain([t]).find_map(|n| n.parse::<u32>().ok()).map(|y| y.to_string()).unwrap_or_default(),
         tagedit::TRACK => tagedit::track_text(t),
         _ => t.to_owned(),
     };
-    let changes: Vec<Change> = tags.iter().enumerate().take(TAGS.len()).map(|(i, t)| (i, number(i, t.trim()))).filter(|(i, v)| *v != was[*i]).collect();
+    let mut changes: Vec<Change> = Vec::new();
+    for (i, t) in tags.iter().enumerate().take(TAGS.len()) {
+        let v = number(i, t.trim());
+        if v.is_empty() && !t.trim().is_empty() {
+            return Err(format!("{}?", t.trim())); // not a number: that's no wish to remove it
+        }
+        if v != was[i] {
+            changes.push((i, v));
+        }
+    }
     if changes.is_empty() {
         return Ok(());
     }
@@ -253,12 +267,11 @@ impl App {
         self.info.index = index;
         self.info.path = None;
         self.info.focus = None;
+        self.info.shown += 1;
         let (mut rows, duration, place) = match &e.url {
             None => {
-                let (tags, rows, d) = file_info(&e);
-                v.fields = TAGS.iter().zip(tags).map(|(l, t)| (l.to_string(), Field { value: t, ..Default::default() })).collect();
-                self.info.path = Some(e.path.clone());
-                (rows, d, e.path.display().to_string())
+                v.status = "Loading…".into();
+                (vec![("Title".to_owned(), e.title.clone())], e.duration, e.path.display().to_string())
             }
             Some(u) => {
                 let mut rows = vec![("Title".to_owned(), e.title.clone())];
@@ -298,8 +311,13 @@ impl App {
         v.place = place;
         v.focused = true;
         self.info.open = true;
-        if !self.info.view.fields.is_empty() {
-            self.info_focus(Some(0));
+        if e.url.is_none() {
+            let (song, shown) = (e.clone(), self.info.shown);
+            self.soon(move || file_info(&song), move |app, got| {
+                if app.info.shown == shown {
+                    app.info_fill(e.path, got);
+                }
+            });
         }
         // Tall enough for everything, wrapped.
         self.resize_window(Kind::Info);
@@ -309,6 +327,21 @@ impl App {
                 window.focus_window();
             }
         }
+        self.mark(Kind::Info);
+    }
+
+    /// The file's own tags have been read: they can be changed now.
+    fn info_fill(&mut self, path: PathBuf, (tags, mut rows, duration): (Vec<String>, Vec<(String, String)>, Option<f64>)) {
+        if let Some(d) = duration {
+            rows.push(("Length".to_owned(), clock(d)));
+        }
+        let v = &mut self.info.view;
+        v.status.clear();
+        v.rows = rows;
+        v.fields = TAGS.iter().zip(tags).map(|(l, t)| (l.to_string(), Field { value: t, ..Default::default() })).collect();
+        self.info.path = Some(path);
+        self.info_focus(Some(0));
+        self.resize_window(Kind::Info);
         self.mark(Kind::Info);
     }
 
@@ -334,19 +367,55 @@ impl App {
     pub(crate) fn info_save(&mut self) {
         let Some(path) = self.info.path.clone() else { return };
         let tags: Vec<String> = self.info.view.fields.iter().map(|(_, f)| f.value.clone()).collect();
-        match save_tags(&path, &tags) {
-            Ok(()) => {
-                // (By the file: the list may have been sorted since. A part has its own name.)
-                let fresh = Entry::read(&path);
-                for e in self.playlist.entries.iter_mut().filter(|e| e.url.is_none() && e.path == path && e.start == 0.0 && e.end.is_none()) {
-                    (e.title, e.artist) = (fresh.title.clone(), fresh.artist.clone());
-                }
-                self.info.view.status = "Saved".into();
-                self.update_title();
-            }
-            Err(e) => self.info.view.status = gamp_ui::lang::tf("Can't save: {}", &[&e]),
+        if self.info.saving > 0 {
+            return; // one at a time
         }
+        self.info.saving += 1;
+        self.info.view.status = "Saving…".into();
+        let (file, typed, shown) = (path.clone(), tags.clone(), self.info.shown);
+        // (A long recording is copied and compared: seconds.)
+        use lofty::file::TaggedFileExt;
+        let work = move || save_tags(&file, &tags).map(|()| (Entry::read(&file), gamp_core::library::read_tags(&file).ok().and_then(|f| f.primary_tag().map(self::shown))));
+        self.soon(work, move |app, saved| {
+            app.info.saving -= 1;
+            let status = match saved {
+                Ok((fresh, now)) => {
+                    // (By the file: the list may have been sorted since. A part has its own name.)
+                    for e in app.playlist.entries.iter_mut().filter(|e| e.url.is_none() && e.path == path && e.start == 0.0 && e.end.is_none()) {
+                        (e.title, e.artist) = (fresh.title.clone(), fresh.artist.clone());
+                    }
+                    app.update_title();
+                    app.mark(Kind::Playlist);
+                    // What the file holds now, where nothing else was typed since.
+                    if let Some(now) = now.filter(|_| app.info.shown == shown) {
+                        for (((_, f), typed), now) in app.info.view.fields.iter_mut().zip(typed).zip(now) {
+                            if f.value == typed && f.value != now {
+                                f.value = now;
+                                f.end();
+                            }
+                        }
+                    }
+                    "Saved".into()
+                }
+                Err(e) => gamp_ui::lang::tf("Can't save: {}", &[&e]),
+            };
+            if app.info.shown == shown {
+                app.info.view.status = status;
+            } else if status != "Saved" {
+                app.say(&status);
+            }
+            app.mark(Kind::Info);
+        });
         self.mark(Kind::Info);
+    }
+
+    /// Closing Gamp right after Save: the file gets its tags first.
+    pub(crate) fn finish_saving(&mut self) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while self.info.saving > 0 && std::time::Instant::now() < end {
+            self.jobs_tick();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// Everything in the box, to the clipboard.

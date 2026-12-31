@@ -18,6 +18,8 @@ mod info;
 mod tagedit;
 mod jump;
 mod remote;
+#[cfg(test)]
+mod review_tests;
 mod kbd;
 mod keys;
 mod layout;
@@ -95,6 +97,7 @@ impl ApplicationHandler<UserEvent> for Shell {
     /// Quit from the Dock, the menu bar (⌘Q) or a shutdown: winit's own
     /// exit paths save already, this one didn't.
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.app.finish_saving();
         self.app.save_session();
     }
 
@@ -294,7 +297,7 @@ fn main() -> anyhow::Result<()> {
     }
     let files: Vec<PathBuf> = given.iter().zip(&args).filter(|(_, a)| !a.starts_with("--") && !a.starts_with("-psn_")).map(|(g, _)| PathBuf::from(g)).collect();
     let updating = args.iter().any(|a| a == "--update");
-    if !updating && remote::hand_over(&files) {
+    if !updating && remote::hand_over(&files) == remote::Open::Took {
         return Ok(());
     }
     let el = event_loop()?;
@@ -312,11 +315,17 @@ fn main() -> anyhow::Result<()> {
     // files opened together), or by one that is still closing.
     let waiting = Instant::now();
     while started.is_err() && !updating && waiting.elapsed() < Duration::from_secs(8) {
-        if remote::hand_over(&files) {
-            return Ok(());
+        match remote::hand_over(&files) {
+            remote::Open::Took => return Ok(()),
+            remote::Open::Strange => break,
+            remote::Open::Nobody => {}
         }
         std::thread::sleep(Duration::from_millis(200));
         started = Backend::start(data.clone(), Some(el.create_proxy()));
+    }
+    if started.is_err() && !updating {
+        // Another program, or the Gamp of somebody else signed in here, has the port.
+        started = Backend::start_on(data.clone(), Some(el.create_proxy()), gamp_core::port(), true);
     }
     let backend = match started {
         Ok(b) => Some(b),
