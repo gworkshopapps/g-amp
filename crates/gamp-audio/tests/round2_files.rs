@@ -45,7 +45,8 @@ fn check(cases: &[(&str, &str, f64)]) {
             let Ok(mut s) = Source::open(Input::file(&p).unwrap()) else { continue };
             if let Err(e) = s.seek(at) { bad.push(format!("{name}: seek to {at}: {e}")); continue }
             let (left, _) = frames(&mut s);
-            if (left - (secs - at)).abs() > 0.12 { bad.push(format!("{name}: {left:.2} s left after a seek to {at:.2} of {secs}")); }
+            // (Up to two frames are lost after a seek; an MP3 of 8 kHz has long ones.)
+            if (left - (secs - at)).abs() > 0.15 { bad.push(format!("{name}: {left:.2} s left after a seek to {at:.2} of {secs}")); }
         }
     }
     assert!(bad.is_empty(), "\n{}", bad.join("\n"));
