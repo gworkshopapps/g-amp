@@ -6,7 +6,7 @@ What changed in each Gamp release. Downloads are on the Releases page.
 
 A big check of all of Gamp's code. The most important of what it fixed:
 
-- Synology: songs in the playlist play again after the computer slept or the NAS restarted.
+- Synology: songs in the playlist play again after the computer slept or the NAS restarted. The first song from any server after a sleep is no longer skipped.
 - One damaged spot in an AAC or Apple Lossless song no longer ends the song, and AAC radio stations keep playing.
 - Plex and Jellyfin: Gamp makes sure it's your own server before it signs in, also when a server sends it on to another address. A server you removed stays removed. One NAS that doesn't answer no longer holds up the others.
 - Files on a slow or sleeping drive no longer freeze Gamp's windows: covers, File Info, Favorites, skins and presets.
@@ -15,7 +15,11 @@ A big check of all of Gamp's code. The most important of what it fixed:
 - Playlist: a click on REM removes the selected songs. Undo no longer takes away songs added since, and Play after Clear no longer starts the old song.
 - Albums and songs whose names begin with dots ("...And Justice for All") are in the library. The library list stays where it is, with your search, when a scan ends or a favorite is removed.
 - Radio stations with an address like .../live.mp3 show their song titles and are connected again after a break.
-- Podcasts and books that come up by themselves go on where you left them.
+- Podcasts and books that come up by themselves go on where you left them. The first chapter of a book can be picked again, and a new speed counts for the next chapter, too.
+- Shuffle: taking a song off the list no longer brings back the ones already played.
+- Local Media: albums on two discs are in order (Gamp reads your library once more for that), and a song that couldn't be read once gets its name at the next scan.
+- File Info: songs from Local Media can be edited. Changing the artist of an Ogg or Opus song keeps its other artists. The comment of songs from iTunes is the real one.
+- Minimizing takes only the open windows, and they come back together. Menus at the right edge of the screen no longer cover each other.
 - Sound: no crackle from the volume slider and no click from Pause. "Stop after this track" plays the song to its end with a crossfade, too. 5.1 and 7.1 files: the speakers at the back are heard.
 - Recordings and downloads without a length in them, and WAV files from a recorder that lost its power, play and can be moved in.
 - G-Drop: the picture isn't stretched in full screen, and its button for that can be seen on every screen.

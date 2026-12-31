@@ -185,6 +185,8 @@ pub struct App {
     /// selected that was just pressed: let go undragged, it alone is meant.
     pl_anchor: Option<usize>,
     pl_pick: Option<usize>,
+    /// Gamp's windows were minimized, all at once.
+    minimized: Option<Instant>,
     /// Parts of a row a trackpad has scrolled so far.
     wheel_rest: Option<(Kind, f64)>,
     /// The last song in line was heard to its end.
@@ -421,6 +423,7 @@ impl App {
             pl_drag: None,
             pl_anchor: None,
             pl_pick: None,
+            minimized: None,
             wheel_rest: None,
             ran_out: false,
             drops: Vec::new(),
@@ -1110,9 +1113,23 @@ impl App {
         self.queue_first(index, self.playlist.after(index));
     }
 
+    /// A book in chapters was opened: it goes on in the chapter it was left in.
+    fn resume_chapter(&mut self) {
+        let Some(first) = self.playlist.current().filter(|e| e.start == 0.0 && e.end.is_some()) else { return };
+        let key = first.file_key();
+        let Some(at) = self.places.place(&key).filter(|_| crate::longform::keeps_place(first, None)) else { return };
+        let holds = |e: &Entry| e.file_key() == key && e.start <= at && e.end.is_none_or(|end| at < end);
+        if let Some(i) = self.playlist.entries.iter().position(holds).filter(|i| *i > 0) {
+            self.playlist.pick(i);
+            let e = &self.playlist.entries[i];
+            self.resume = Some((i, e.path.clone(), e.url.clone(), at));
+        }
+    }
+
     /// Where an entry starts: a long thing goes on from where it was left.
     fn begins_at(&self, e: &Entry) -> f64 {
-        let place = || self.places.place(&e.file_key()).filter(|_| crate::longform::keeps_place(e, None));
+        // (A place in a later chapter is no place in the first one.)
+        let place = || self.places.place(&e.file_key()).filter(|at| crate::longform::keeps_place(e, None) && e.end.is_none_or(|end| *at < end));
         if e.start == 0.0 { place().unwrap_or(0.0) } else { e.start }
     }
 
@@ -1310,6 +1327,7 @@ impl App {
         }
         if replace || self.playlist.entries.is_empty() {
             self.playlist.set(entries);
+            self.resume_chapter();
             self.sync_playlist();
             self.load_current(true);
         } else {
@@ -2337,11 +2355,12 @@ impl App {
             Control::Close => self.quit = true,
             Control::Update => self.update_install(),
             Control::Minimize => {
-                for w in self.wins.values() {
+                for w in self.wins.values().filter(|w| w.visible) {
                     if let Some(w) = &w.window {
                         w.set_minimized(true);
                     }
                 }
+                self.minimized = Some(Instant::now());
             }
             Control::Shade => self.toggle_shade(Kind::Main),
             Control::Clutter('d') => self.toggle_double(),
@@ -2742,14 +2761,9 @@ impl App {
         }
         self.keep_for_undo();
         let was = self.playlist.current;
-        let entries = std::mem::take(&mut self.playlist.entries);
-        self.playlist.entries = entries.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, e)| e).collect();
         // The playing row, or if it was removed, the one that came after it
         // (the removed track plays to its end, then that one).
-        let row = keep.range(..was).count();
-        let left = row < self.playlist.entries.len();
-        self.playlist.current = if left { row } else { 0 };
-        self.playlist.reshuffle();
+        let left = self.playlist.keep(&keep);
         self.pl.selected.clear();
         if keep.contains(&was) {
             self.reordered();
@@ -3115,6 +3129,12 @@ impl App {
         if self.playlist.current().is_some_and(|e| e.spoken) {
             self.player.set_speed(self.speed);
         }
+        // The next chapter's file is lined up already, with the speed of before.
+        let next = self.playlist.after(self.playlist.current).and_then(|i| self.playlist.entries.get(i));
+        if next.is_some_and(|e| e.spoken) && self.player.queued_track().is_some() {
+            self.player.unqueue();
+            self.line_up();
+        }
         let x = self.speed;
         self.say_f("SPEED: {}X", &[&x]);
     }
@@ -3276,7 +3296,17 @@ impl App {
             if let Item::Submenu { items, .. } = &m.items[i] {
                 let scale = m.win.scale() * self.size;
                 let at = (m.win.pos.0 + ((width - 3) as f64 * scale) as i32, m.win.pos.1 + (menu::item_top(&m.items, i) as f64 * scale) as i32 - (3.0 * scale) as i32);
-                let items = items.clone();
+                let (mut at, left, mut items) = (at, m.win.pos.0, items.clone());
+                self.key_hints(&mut items);
+                // No room at the right: on the other side, not over the menu it belongs to.
+                let w = (menu::size(&items).0 as f64 * scale) as i32;
+                let screens = self.screens();
+                if let Some(s) = screens.iter().find(|s| left >= s.x && left < s.right()) {
+                    let other = left - w + (3.0 * scale) as i32;
+                    if at.0 + w > s.right() && other >= s.x {
+                        at.0 = other;
+                    }
+                }
                 self.menus[level].child_of = Some(i);
                 self.push_menu(items, at, el);
             }
@@ -3682,6 +3712,15 @@ impl App {
     }
 
     pub fn set_focus(&mut self, k: Kind, focused: bool) {
+        // One of the minimized windows is back: the others come along. (Not while they
+        // go: the focus passes from one to the next.)
+        let back = |w: &Win| w.window.as_ref().is_some_and(|w| w.is_minimized() != Some(true));
+        if focused && self.minimized.is_some_and(|t| t.elapsed() > Duration::from_secs(1)) && self.win(k).is_some_and(back) {
+            self.minimized = None;
+            for w in self.wins.iter().filter(|(o, w)| **o != k && w.visible).filter_map(|(_, w)| w.window.as_ref()) {
+                w.set_minimized(false);
+            }
+        }
         // Linux menus have no focus to lose: they close when Gamp's windows lose theirs.
         if MENUS_UNFOCUSED && !focused && !matches!(k, Kind::Menu(_)) && self.menu_opened.elapsed() > Duration::from_millis(300) {
             self.close_menus();
@@ -5909,3 +5948,9 @@ mod fix2_tests;
 #[cfg(test)]
 #[path = "round3_tests.rs"]
 mod round3_tests;
+#[cfg(test)]
+#[path = "speed_tests.rs"]
+mod speed_tests;
+#[cfg(test)]
+#[path = "round4_tests.rs"]
+mod round4_tests;

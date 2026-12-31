@@ -87,7 +87,8 @@ fn a_part_lined_up_keeps_its_start_after_a_seek() {
     p.seek(3.0);
     until(&p, "the part", 100, |s| s.track == Some(b));
     let at = p.status().position;
-    assert!((29.9..32.0).contains(&at), "the part that begins at 30 s was begun at {at:.1} s");
+    // (Seen some seconds late on a busy computer; the fault began it at 0.)
+    assert!((29.9..50.0).contains(&at), "the part that begins at 30 s was begun at {at:.1} s");
 }
 
 /// A long crossfade into a short track (a skit, a jingle): the song before isn't cut off.

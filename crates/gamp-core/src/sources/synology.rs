@@ -435,11 +435,13 @@ pub async fn browse(acc: &Account, node: &str) -> Result<Listing, ApiError> {
         }
         "album" => {
             let (name, artist) = arg.split_once('\u{1f}').unwrap_or((arg, ""));
-            let mut l = Listing::of(songs(
-                &call(acc, "SYNO.AudioStation.Song", "list", &[("library", "all"), ("album", name), ("album_artist", artist), ("limit", "1000"), EXTRA]).await?["songs"],
-            ));
-            l.items.sort_by_key(|i| i.track_no.unwrap_or(u32::MAX));
-            l
+            let r = call(acc, "SYNO.AudioStation.Song", "list", &[("library", "all"), ("album", name), ("album_artist", artist), ("limit", "1000"), EXTRA]).await?;
+            let mut all: Vec<&Value> = arr(&r["songs"]).iter().collect();
+            all.sort_by_key(|v| {
+                let tag = &v["additional"]["song_tag"];
+                (u(&tag["disc"]).unwrap_or(0), u(&tag["track"]).filter(|n| *n > 0).unwrap_or(u64::MAX))
+            });
+            Listing::of(all.into_iter().map(song).collect())
         }
         "folders" | "folder" => {
             let mut q = vec![("library", "all"), ("limit", "5000"), ("offset", "0"), ("sort_by", "title"), EXTRA];

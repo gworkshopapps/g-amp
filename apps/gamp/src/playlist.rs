@@ -408,6 +408,26 @@ impl Playlist {
         }
     }
 
+    /// Only these rows stay; shuffling, what was heard stays behind. The current one
+    /// may go: then it's the one that came after it. False when there was none.
+    pub fn keep(&mut self, keep: &std::collections::BTreeSet<usize>) -> bool {
+        let old: Vec<usize> = if self.shuffle && self.order.len() == self.entries.len() { std::mem::take(&mut self.order) } else { (0..self.entries.len()).collect() };
+        let mut new = vec![None; self.entries.len()];
+        for (n, i) in keep.range(..new.len()).enumerate() {
+            new[*i] = Some(n);
+        }
+        let at = old.iter().position(|i| *i == self.current).unwrap_or(0);
+        let next = old.iter().skip(at).find_map(|i| new.get(*i).copied().flatten());
+        self.order = old.iter().filter_map(|i| new.get(*i).copied().flatten()).collect();
+        let mut i = 0;
+        self.entries.retain(|_| {
+            i += 1;
+            new[i - 1].is_some()
+        });
+        self.current = next.or(self.order.first().copied()).unwrap_or(0);
+        next.is_some()
+    }
+
     /// Goes to entry `i`, picked by hand. Shuffling, the ones not played yet
     /// still follow it.
     pub fn pick(&mut self, i: usize) {

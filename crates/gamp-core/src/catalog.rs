@@ -84,7 +84,7 @@ fn local_items(books: Option<bool>) -> impl std::future::Future<Output = Vec<Ite
         if let Some(want) = books {
             tracks.retain(|t| is_book(&t.path, &t.genre) == want);
         }
-        tracks.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()).then(a.album.cmp(&b.album)).then(a.track_no.cmp(&b.track_no)));
+        tracks.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()).then(a.album.cmp(&b.album)).then(a.disc.unwrap_or(0).cmp(&b.disc.unwrap_or(0))).then(a.track_no.cmp(&b.track_no)).then_with(|| a.path.cmp(&b.path)));
         tracks
             .into_iter()
             .map(|t| {

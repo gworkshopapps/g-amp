@@ -141,6 +141,13 @@ pub fn insecure_client() -> &'static reqwest::Client {
     C.get_or_init(|| builder().danger_accept_invalid_certs(true).build().expect("http client"))
 }
 
+/// For songs: always over a new connection. One kept from before may be dead (the
+/// computer slept, the network changed), and the song would count as not playable.
+pub fn media_client(insecure: bool) -> &'static reqwest::Client {
+    static C: [OnceLock<reqwest::Client>; 2] = [OnceLock::new(), OnceLock::new()];
+    C[usize::from(insecure)].get_or_init(|| builder().pool_max_idle_per_host(0).danger_accept_invalid_certs(insecure).build().expect("http client"))
+}
+
 /// Whether something from then still holds. By the calendar: `Instant` stands
 /// still while a laptop sleeps, and a sign-in or a link doesn't.
 pub(crate) fn fresh(at: &std::time::SystemTime, keeps: std::time::Duration) -> bool {

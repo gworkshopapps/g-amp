@@ -93,7 +93,9 @@ fn shown(tag: &lofty::tag::Tag) -> Vec<String> {
         (Some(t), None) => t.to_string(),
         _ => String::new(),
     };
-    vec![s(tag.title()), s(tag.artist()), s(tag.album()), tag.year().map(|y| y.to_string()).unwrap_or_default(), track, s(tag.genre()), s(tag.comment())]
+    // (iTunes keeps notes of its own as comments with a name.)
+    let comment = tag.get_items(&lofty::tag::ItemKey::Comment).find(|i| i.description().is_empty()).and_then(|i| i.value().text()).map(Into::into);
+    vec![s(tag.title()), s(tag.artist()), s(tag.album()), tag.year().map(|y| y.to_string()).unwrap_or_default(), track, s(tag.genre()), s(comment)]
 }
 
 /// Writes the fields that were changed to the file; emptied ones are removed.
@@ -158,12 +160,12 @@ fn save_tags(path: &std::path::Path, tags: &[String]) -> Result<(), String> {
         match file.file_type() {
             lofty::file::FileType::Vorbis => {
                 let mut f = lofty::ogg::VorbisFile::read_from(&mut open, how).map_err(|e| said(&e))?;
-                apply(f.vorbis_comments_mut(), &changes);
+                apply_first(f.vorbis_comments_mut(), &changes);
                 f.save_to_path(copy, WriteOptions::default()).map_err(|e| said(&e))
             }
             lofty::file::FileType::Opus => {
                 let mut f = lofty::ogg::OpusFile::read_from(&mut open, how).map_err(|e| said(&e))?;
-                apply(f.vorbis_comments_mut(), &changes);
+                apply_first(f.vorbis_comments_mut(), &changes);
                 f.save_to_path(copy, WriteOptions::default()).map_err(|e| said(&e))
             }
             _ => {
@@ -183,6 +185,39 @@ fn save_tags(path: &std::path::Path, tags: &[String]) -> Result<(), String> {
         }
     };
     in_a_copy(path, |copy| change(copy).and_then(|()| good(copy)))
+}
+
+/// The same for Ogg, where a song can have several artists: the first, which the
+/// box shows, is changed, and the others stay (`set_artist` would drop them).
+fn apply_first(tag: &mut lofty::ogg::VorbisComments, changes: &[Change]) {
+    let mut others = Vec::new();
+    for (i, v) in changes {
+        let key = match *i {
+            tagedit::TITLE => "TITLE",
+            tagedit::ARTIST => "ARTIST",
+            tagedit::ALBUM => "ALBUM",
+            tagedit::GENRE => "GENRE",
+            tagedit::COMMENT => "COMMENT",
+            _ => {
+                others.push((*i, v.clone()));
+                continue;
+            }
+        };
+        let had: Vec<String> = tag.remove(key).collect();
+        if !v.is_empty() {
+            [v.clone()].into_iter().chain(had.into_iter().skip(1)).for_each(|v| tag.push(key.into(), v));
+        }
+    }
+    apply(tag, &others);
+}
+
+/// A song from Local Media is a file here, though it plays by a link.
+fn as_file(mut e: Entry, find: impl Fn(&str) -> Option<PathBuf>) -> Entry {
+    let id = e.url.as_deref().and_then(|u| u.strip_prefix("/media/local/")).map(|u| u.split('?').next().unwrap_or(u));
+    if let Some(path) = id.and_then(find) {
+        (e.path, e.url) = (path, None);
+    }
+    e
 }
 
 fn apply<T: lofty::prelude::Accessor>(tag: &mut T, changes: &[Change]) {
@@ -268,6 +303,7 @@ impl App {
             self.message_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
             return;
         };
+        let e = as_file(e, gamp_core::library::path_of);
         let n = index.map(|i| i + 1).unwrap_or(0);
         let v = &mut self.info.view;
         v.fields.clear();
@@ -414,7 +450,9 @@ impl App {
             let status = match saved {
                 Ok((fresh, now)) => {
                     // (By the file: the list may have been sorted since. A part has its own name.)
-                    for e in app.playlist.entries.iter_mut().filter(|e| e.url.is_none() && e.path == path && e.start == 0.0 && e.end.is_none()) {
+                    let link = format!("/media/local/{}", gamp_core::library::id_for(&path));
+                    let this = |e: &Entry| e.url.as_deref().map_or(e.path == path, |u| u.split('?').next() == Some(&link));
+                    for e in app.playlist.entries.iter_mut().filter(|e| this(e) && e.start == 0.0 && e.end.is_none()) {
                         (e.title, e.artist) = (fresh.title.clone(), fresh.artist.clone());
                     }
                     app.update_title();
@@ -565,6 +603,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_of_the_library_is_a_file() {
+        let e = |u: &str| as_file(Entry { url: Some(u.into()), ..Default::default() }, |id| (id == "42").then(|| "/m/a.mp3".into()));
+        assert_eq!((e("/media/local/42?s=1").url, e("/media/local/42").path), (None, PathBuf::from("/m/a.mp3")));
+        assert!(e("/media/local/43").url.is_some() && e("/media/remote/radio/42").url.is_some());
+    }
 
     /// Saving one field leaves the rest of the file's tag as it was.
     #[test]

@@ -455,6 +455,10 @@ impl Worker {
             // Commands first, so controls feel instant.
             loop {
                 if let Some(cmd) = self.pending.pop_front() {
+                    // (An arrow key held, on a slow server: only the last jump counts.)
+                    if matches!((&cmd, self.pending.front()), (Cmd::Seek(_), Some(Cmd::Seek(_)))) {
+                        continue;
+                    }
                     self.command(cmd);
                     continue;
                 }
@@ -1329,3 +1333,5 @@ impl Worker {
 mod round2_tests;
 #[cfg(test)]
 mod waiting_tests;
+#[cfg(test)]
+mod seek_tests;

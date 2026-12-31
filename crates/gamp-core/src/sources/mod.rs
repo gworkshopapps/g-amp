@@ -813,8 +813,7 @@ fn fix_type(t: &str, url: &str) -> String {
 }
 
 pub async fn proxy(name: &str, up: Upstream, incoming: &HeaderMap) -> Result<Response, ApiError> {
-    let http = if up.insecure { insecure_client() } else { client() };
-    let mut req = http.get(&up.url);
+    let mut req = crate::http::media_client(up.insecure).get(&up.url);
     for (k, v) in &up.headers {
         req = req.header(k, v);
     }
@@ -1141,3 +1140,6 @@ mod tests {
         assert!(said.contains("DiskStation") && !said.contains("hunter2") && !said.contains("passwd"), "{said}");
     }
 }
+
+#[cfg(test)]
+mod sleep_tests;

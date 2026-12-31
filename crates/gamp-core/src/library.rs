@@ -67,6 +67,9 @@ pub struct Track {
     pub title: String,
     pub artist: String,
     pub album: String,
+    /// 0: none said. None: read by an older Gamp, which didn't look; read once more.
+    #[serde(default)]
+    pub disc: Option<u32>,
     pub track_no: Option<u32>,
     pub year: Option<u32>,
     pub genre: String,
@@ -119,6 +122,11 @@ pub async fn list() -> Vec<Track> {
 
 pub async fn get(id: &str) -> Option<Track> {
     state().await.lock().unwrap().tracks.get(id).cloned()
+}
+
+/// The file behind a song of the library, when that has been read.
+pub fn path_of(id: &str) -> Option<PathBuf> {
+    STATE.get()?.lock().unwrap().tracks.get(id).map(|t| t.path.clone())
 }
 
 pub async fn status() -> Status {
@@ -212,6 +220,7 @@ fn read_track(path: &Path, size: u64, mtime: f64) -> (Track, bool) {
         title: stem,
         artist: String::new(),
         album: String::new(),
+        disc: Some(0),
         track_no: None,
         year: None,
         genre: String::new(),
@@ -233,6 +242,7 @@ fn read_track(path: &Path, size: u64, mtime: f64) -> (Track, bool) {
                 }
                 t.album = tag.album().map(|v| v.into_owned()).unwrap_or_default();
                 t.genre = tag.genre().map(|v| v.into_owned()).unwrap_or_default();
+                t.disc = Some(tag.disk().unwrap_or(0));
                 t.track_no = tag.track();
                 t.year = tag.year();
             }
@@ -278,19 +288,24 @@ fn scan(state: &Arc<Mutex<State>>, folders: &[PathBuf]) {
                 .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as f64)
                 .unwrap_or(0.0);
-            let unchanged = {
+            let (same, unchanged) = {
                 let s = state.lock().unwrap();
-                s.tracks.get(&id).is_some_and(|t| t.size == meta.len() && t.mtime == mtime)
+                let same = s.tracks.get(&id).filter(|t| t.size == meta.len() && t.mtime == mtime);
+                (same.is_some(), same.is_some_and(|t| t.disc.is_some()))
             };
             let mut s = if unchanged {
                 state.lock().unwrap()
             } else {
-                let (track, ok) = read_track(path, meta.len(), mtime);
+                let (mut track, ok) = read_track(path, meta.len(), mtime);
                 let mut s = state.lock().unwrap();
                 if !ok {
                     s.status.errors += 1;
+                    track.mtime = -1.0; // (a network drive's bad moment, maybe: read again at the next scan)
                 }
-                s.tracks.insert(id, track);
+                // What is known of it is worth more than a file name.
+                if ok || !same {
+                    s.tracks.insert(id, track);
+                }
                 s
             };
             s.status.scanned += 1;
@@ -383,3 +398,7 @@ mod dot_tests {
         assert!(has("Blackened.mp3") && has("...Baby One More Time.mp3"), "in the library: {found:?}, errors said: {errors}");
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "scan_tests.rs"]
+mod scan_tests;
