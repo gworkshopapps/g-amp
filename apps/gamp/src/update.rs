@@ -225,6 +225,7 @@ fn hex(bytes: &[u8]) -> String {
 fn private_dir() -> std::io::Result<PathBuf> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join(format!("gamp-update-{}-{now}", std::process::id()));
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
@@ -807,8 +808,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// GAMP_TEST_DMG=<file> GAMP_TEST_EXPECT=ok|refused, with --ignored.
-    #[cfg(target_os = "macos")]
     /// GAMP_TEST_EXE=<installer> GAMP_TEST_EXPECT=true|false, on Windows.
     #[test]
     #[ignore]
@@ -844,6 +843,8 @@ mod tests {
         assert!(done.success() && there && !left, "installed {there}, folder left {left}");
     }
 
+    /// GAMP_TEST_DMG=<file> GAMP_TEST_EXPECT=ok|refused, with --ignored.
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
     fn a_disk_image_by_hand() {
