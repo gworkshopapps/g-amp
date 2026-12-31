@@ -178,12 +178,29 @@ impl Frame {
             let drawn = [ch, plain(ch)].iter().any(|c| self.sprite_part(skin, &format!("CHARACTER_{}", *c as u32), cx as u32, 0, w as u32, 6, dx + x, dy));
             if !drawn {
                 self.sprite_part(skin, "CHARACTER_32", cx as u32, 0, w as u32, 6, dx + x, dy);
+                if !ch.is_whitespace() {
+                    self.other_letter(skin, ch, cx, w, dx + x, dy);
+                }
             }
             x += w;
             if total <= max_w && x >= total {
                 break;
             }
         }
+    }
+
+    /// A letter no skin has (Cyrillic, Japanese…), from Gamp's own font in the
+    /// skin's colour: `w` pixels of its 5x6 cell, from `cx` on.
+    fn other_letter(&mut self, skin: &Skin, c: char, cx: i32, w: i32, dx: i32, dy: i32) {
+        let pixel = |name: &str| skin.sprite(name).map(|(img, r)| (img, r));
+        let ground = pixel("CHARACTER_32").map_or([0, 0, 0], |(img, r)| { let p = img.get_pixel(r.x, r.y).0; [p[0], p[1], p[2]] });
+        let far = |p: [u8; 3]| (0..3).map(|i| (i32::from(p[i]) - i32::from(ground[i])).abs()).sum::<i32>();
+        let ink = pixel("CHARACTER_69").and_then(|(img, r)| (0..r.width * r.height).map(|i| img.get_pixel(r.x + i % r.width, r.y + i / r.width).0).map(|p| [p[0], p[1], p[2]]).max_by_key(|p| far(*p))).unwrap_or([0, 255, 0]);
+        let mut cell = Frame::new_like(self, 5, 6);
+        cell.fill(0, 0, 5, 6, argb(ground));
+        let wide = crate::font::measure(&c.to_string(), 6.5, false);
+        crate::font::draw(&mut cell, ((5 - wide) / 2).max(0), 6, &c.to_string(), 6.5, ink, 9, false);
+        self.copy_from(&cell, cx, 0, w, 6, dx, dy);
     }
 
     /// For tests and screenshots.
@@ -199,13 +216,15 @@ impl Frame {
 pub(crate) fn plain(c: char) -> char {
     const FROM: &str = "ÀÁÂÃÄÅàáâãäåÇçÈÉÊËèéêëÌÍÎÏìíîïÑñÒÓÔÕÖòóôõöÙÚÛÜùúûüÝýÿßĄąĆćĘęŁłŃńŚśŹźŻżĞğİıŞşĂăĐđƠơƯưĨĩŨũ";
     const TO: &str = "AAAAAAaaaaaaCcEEEEeeeeIIIIiiiiNnOOOOOoooooUUUUuuuuYyysAaCcEeLlNnSsZzZzGgIiSsAaDdOoUuIiUu";
+    const MORE: &str = "ŠSšsČCčcŽZžzŘRřrĚEěeŮUůuŤTťtĎDďdŇNňnŐOőoŰUűuȘSșsȚTțtŢTţtØOøoĀAāaĒEēeĪIīiŌOōoŪUūuĢGģgĶKķkĻLļlŅNņnĖEėeŲUųuĮIįiĽLľlĹLĺlŔRŕrÞTþtÐDðd’'‘'`'´'“\"”\"„\"«\"»\"–-—-−-›-‹-•*·.;,×X";
     // Vietnamese: Ạ..ỹ come in upper/lower pairs, A×12, E×8, I×2, O×12, U×7, Y×4.
     if ('\u{1EA0}'..='\u{1EF9}').contains(&c) {
         let i = (c as u32 - 0x1EA0) / 2;
         let base = [(12, 'A'), (20, 'E'), (22, 'I'), (34, 'O'), (41, 'U'), (45, 'Y')].iter().find(|(end, _)| i < *end).map_or('A', |b| b.1);
         return if c as u32 % 2 == 0 { base } else { base.to_ascii_lowercase() };
     }
-    FROM.chars().position(|f| f == c).and_then(|i| TO.chars().nth(i)).unwrap_or(c)
+    let more = || MORE.chars().step_by(2).position(|f| f == c).and_then(|i| MORE.chars().nth(i * 2 + 1));
+    FROM.chars().position(|f| f == c).and_then(|i| TO.chars().nth(i)).or_else(more).unwrap_or(c)
 }
 
 /// For each of `dst` pixels along one axis, the first of the `src` pixels

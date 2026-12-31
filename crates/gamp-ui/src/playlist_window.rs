@@ -194,8 +194,9 @@ pub fn hit(v: &View, x: i32, y: i32) -> Option<Control> {
         return Some(Control::Scroll);
     }
     if inside(12, 20, w - 32, h - 58) {
-        let row = ((y - 23) / ROW).max(0) as usize + v.top;
-        return Some(if row < v.tracks.len() { Control::Track(row) } else { Control::Empty });
+        let at = ((y - 23) / ROW).max(0) as usize;
+        let row = at + v.top;
+        return Some(if at < v.visible_rows() && row < v.tracks.len() { Control::Track(row) } else { Control::Empty });
     }
     None
 }
@@ -229,7 +230,7 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) {
             let t = v.tracks.get(i).map(|t| format!("{}. {}", i + 1, t.title)).unwrap_or_default();
             frame.text(skin, &t.to_uppercase(), 5, 4, w - 80, 0);
             let len = v.tracks.get(i).map(|t| t.length.clone()).unwrap_or_default();
-            frame.text(skin, &len, w - 30 - 5 * len.len() as i32, 4, 30, 0);
+            frame.text(skin, &len, w - 30 - 5 * len.len() as i32, 4, 5 * len.len() as i32, 0);
         }
         return;
     }

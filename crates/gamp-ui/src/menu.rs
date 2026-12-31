@@ -72,7 +72,7 @@ impl Item {
         Item::Submenu { label: label.into(), items }
     }
 
-    fn height(&self) -> i32 {
+    pub fn height(&self) -> i32 {
         if matches!(self, Item::Separator) { SEP } else { ROW }
     }
 

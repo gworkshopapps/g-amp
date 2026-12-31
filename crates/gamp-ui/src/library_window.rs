@@ -326,7 +326,7 @@ pub fn field(frame: &mut Frame, skin: &Skin, r: R, f: &Field) {
     let sw = (r.2 - 6).max(1);
     let mut sub = Frame::new_like(frame, sw as u32, r.3 as u32);
     sub.fill(0, 0, sw, r.3, argb(st.normal_bg));
-    font::draw(&mut sub, 2 - shift, base - r.1, &shown, PX, st.normal, 4000, false);
+    font::draw(&mut sub, 2 - shift, base - r.1, &shown, PX, st.normal, sw - 2 + shift, false);
     if f.focused {
         sub.fill(2 - shift + caret_x, 2, 1, r.3 - 4, argb(st.current));
         if !f.composing.is_empty() {
@@ -365,7 +365,7 @@ fn wrap_in(text: &str, width: i32, px: f32, bold: bool) -> Vec<String> {
             // breaks where it must, after a / ? & = or - when one is near.
             let mut rest = word;
             while !fits(rest) {
-                let mut cut = rest.char_indices().map(|(i, c)| i + c.len_utf8()).take_while(|&i| fits(&rest[..i])).last().unwrap_or(rest.len().min(rest.chars().next().map_or(1, char::len_utf8)));
+                let mut cut = font::fitting(rest, px, width, bold, 0.0).max(rest.chars().next().map_or(1, char::len_utf8));
                 if let Some(i) = rest[..cut].rfind(['/', '?', '&', '=', '-', '_', '.']).filter(|&i| i + 1 >= cut / 2) {
                     cut = i + 1;
                 }
@@ -728,8 +728,9 @@ fn draw_all(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
             if c == 0 && row.folder {
                 text = format!("+ {text}");
             }
-            let text = font::ellipsize(&text, PX, cw - 6, false);
-            font::draw(frame, x + 4, y + 11, &text, PX, col, cw - 6, row.folder && c == 0);
+            let bold = row.folder && c == 0;
+            let text = font::ellipsize(&text, PX, cw - 6, bold);
+            font::draw(frame, x + 4, y + 11, &text, PX, col, cw - 6, bold);
         }
         hots.push((Hot::Row(i), r));
     }

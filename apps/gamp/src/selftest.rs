@@ -201,6 +201,9 @@ pub fn run() -> anyhow::Result<()> {
     let music = root.join("Music");
     std::fs::create_dir_all(&music)?;
     tone(&music.join("Selftest Tone.wav"));
+    // A folder of its own: the person's playlist, settings and skins stay as they are.
+    // SAFETY: before any other thread reads the environment.
+    unsafe { std::env::set_var("WINAMP_DATA", root.join("data")) };
     if std::env::var_os("WINAMP_PORT").is_none() {
         // SAFETY: before any other thread reads the environment.
         unsafe { std::env::set_var("WINAMP_PORT", "8797") };

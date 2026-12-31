@@ -160,6 +160,9 @@ pub struct App {
     /// The displays, and where the windows docked to the main window sit
     /// from it; kept for a moment after the displays change.
     docked: (Vec<Rect>, Vec<(Kind, i32, i32)>, Option<Instant>),
+    /// How wide the main window was then: on a screen of another scale the
+    /// system makes each window bigger or smaller where it stands.
+    docked_w: i32,
     pub(crate) last_click: Option<(Instant, Kind, i32, i32)>,
     pub(crate) marquee_at: Instant,
     /// What the display showed last tick, to scroll a new text from its start.
@@ -318,11 +321,15 @@ fn with_ending(path: PathBuf, ext: &str) -> PathBuf {
 /// Keeps a file in `dir`: beside another of that name ("Name (2)"), never over
 /// it. The same one is already kept.
 fn keep(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    keep_as(dir, name, bytes, |to| gamp_core::store::write_beside(to, bytes, false))
+}
+
+fn keep_as(dir: &std::path::Path, name: &str, bytes: &[u8], write: impl Fn(&std::path::Path) -> std::io::Result<()>) -> Option<PathBuf> {
     let _ = std::fs::create_dir_all(dir);
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
     let to = (1..1000).map(|n| dir.join(if n == 1 { name.to_owned() } else { format!("{stem} ({n}).{ext}") })).find(|p| !p.exists() || std::fs::read(p).is_ok_and(|b| b == bytes))?;
     if !to.exists() {
-        gamp_core::store::write_beside(&to, bytes, false).ok()?;
+        write(&to).ok()?;
     }
     Some(to)
 }
@@ -383,6 +390,7 @@ impl App {
             drag: None,
             resize: None,
             docked: Default::default(),
+            docked_w: 0,
             last_click: None,
             marquee_at: Instant::now(),
             shown: String::new(),
@@ -783,6 +791,15 @@ impl App {
         }
         self.docked.0 = screens;
         let Some(m) = self.rect(Kind::Main) else { return };
+        let was = std::mem::replace(&mut self.docked_w, m.w);
+        if was != 0 && was != m.w {
+            let by = |d: i32| (f64::from(d) * f64::from(m.w) / f64::from(was)).round() as i32;
+            for (k, dx, dy) in self.docked.1.clone() {
+                if let Some(w) = self.wins.get_mut(&k) {
+                    w.move_to(m.x + by(dx), m.y + by(dy));
+                }
+            }
+        }
         if self.docked.2.is_some_and(|t| Instant::now() < t) {
             for (k, dx, dy) in self.docked.1.clone() {
                 if self.rect(k).is_some_and(|r| (r.x, r.y) != (m.x + dx, m.y + dy)) {
@@ -910,6 +927,7 @@ impl App {
         if self.window_lost() {
             self.gather();
         }
+        self.docked_w = 0; // done here
         self.mark_all();
     }
 
@@ -1270,6 +1288,8 @@ impl App {
     pub fn load_skin(&mut self, path: Option<PathBuf>) {
         let result = match &path {
             None => Ok(if self.modern { Skin::modern_skin() } else { Skin::default_skin() }),
+            // (A backup.zip opened by mistake can be gigabytes.)
+            Some(p) if std::fs::metadata(p).is_ok_and(|m| m.len() > 64 << 20) => Err(anyhow::anyhow!("too big")),
             Some(p) => std::fs::read(p).map_err(anyhow::Error::from).and_then(|b| Skin::from_wsz(&b, &Skin::default_skin())),
         };
         match result {
@@ -2758,6 +2778,9 @@ impl App {
         if (nw, nh) != (self.lib.view.width, self.lib.view.height) {
             self.lib.view.width = nw.max(gamp_ui::library_window::MIN_WIDTH);
             self.lib.view.height = nh.max(gamp_ui::library_window::MIN_HEIGHT);
+            let v = &mut self.lib.view;
+            v.table.top = v.table.top.min(v.max_top());
+            v.tree_top = v.tree_top.min(v.tree.len().saturating_sub(v.tree_rows()));
             self.resize_window(Kind::Library);
         }
     }
@@ -2995,15 +3018,21 @@ impl App {
         };
         let dir = self.data_dir.join("presets");
         let fallback = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        for (i, p) in presets.iter().enumerate() {
+        let mut kept = 0;
+        // (The biggest library on the web has some 200.)
+        for (i, p) in presets.iter().enumerate().take(1000) {
             let mut name: String = p.name.chars().map(|c| if r#"/\:*?"<>|"#.contains(c) || c.is_control() { '-' } else { c }).collect();
             if name.trim().is_empty() {
                 name = if presets.len() == 1 { fallback.clone() } else { format!("{fallback} {}", i + 1) };
             }
-            keep(&dir, &format!("{}.eqf", name.trim()), &eqf::write(p));
+            // As long as a file name may be.
+            let end = name.trim().char_indices().map(|(i, c)| i + c.len_utf8()).take_while(|e| *e <= 200).last().unwrap_or(0);
+            let bytes = eqf::write(p);
+            // (Not flushed to the disk one by one: hundreds would take seconds, and the library is still there.)
+            kept += usize::from(keep_as(&dir, &format!("{}.eqf", name.trim()[..end].trim_end()), &bytes, |to| std::fs::write(to, &bytes)).is_some());
         }
         self.use_preset(&first);
-        if presets.len() == 1 { self.say_f("PRESET: {}", &[&first.name]) } else { self.say_f("ADDED {} PRESETS", &[&presets.len()]) }
+        if presets.len() == 1 { self.say_f("PRESET: {}", &[&first.name]) } else { self.say_f("ADDED {} PRESETS", &[&kept]) }
     }
 
     fn save_preset(&mut self) {
@@ -3612,22 +3641,27 @@ pub fn clock(secs: f64) -> String {
 const MENUS_UNFOCUSED: bool = cfg!(all(unix, not(target_os = "macos")));
 
 /// A menu no taller than `max_h` (menu pixels): what doesn't fit goes on in "More".
-fn fit_menu(mut items: Vec<Item>, max_h: u32) -> Vec<Item> {
+fn fit_menu(items: Vec<Item>, max_h: u32) -> Vec<Item> {
     if menu::size(&items).1 <= max_h {
         return items;
     }
-    let mut rest = Vec::new();
-    while items.len() > 1 {
-        rest.insert(0, items.pop().unwrap());
-        items.push(Item::submenu("More", Vec::new()));
-        let fits = menu::size(&items).1 <= max_h;
-        items.pop();
-        if fits {
-            break;
+    let more = |rest| Item::submenu("More", rest);
+    // (By heights alone: measuring every label again for each row took seconds with a thousand skins.)
+    let room = max_h as i32 - menu::size(&[]).1 as i32 - more(Vec::new()).height();
+    let (mut pages, mut h) = (vec![Vec::new()], 0);
+    for i in items {
+        if h + i.height() > room && h > 0 {
+            pages.push(Vec::new());
+            h = 0;
         }
+        h += i.height();
+        pages.last_mut().expect("one").push(i);
     }
-    items.push(Item::submenu("More", fit_menu(rest, max_h)));
-    items
+    let last = pages.pop().unwrap_or_default();
+    pages.into_iter().rev().fold(last, |rest, mut page| {
+        page.push(more(rest));
+        page
+    })
 }
 
 /// The size Gamp starts with the first time: the biggest that leaves half the
@@ -5696,3 +5730,7 @@ mod tests {
         assert!(r.is_ok(), "Play on row 1 did not return in 5 s: the window thread waits in open() of row 2");
     }
 }
+
+#[cfg(test)]
+#[path = "review_skin_tests.rs"]
+mod review_skin_tests;

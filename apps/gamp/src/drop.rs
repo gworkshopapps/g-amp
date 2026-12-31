@@ -129,9 +129,13 @@ impl App {
         // Render at the screen's pixels (halved on big windows, which
         // the eye can't tell and the CPU can).
         let rect = inner(fw, fh, d.fullscreen, d.finding);
-        let (pw, _) = w.inner_px();
+        let (pw, ph) = w.inner_px();
         let k = pw as f32 / fw.max(1) as f32;
         let (mut rw, mut rh) = ((rect.2 as f32 * k) as usize, (rect.3 as f32 * k) as usize);
+        if d.fullscreen {
+            // The screen's own shape, not the small window's.
+            (rw, rh) = (pw as usize, ph as usize);
+        }
         while rw * rh > 640 * 400 {
             rw /= 2;
             rh /= 2;
@@ -381,6 +385,7 @@ impl App {
         if (nw, nh) != (self.drop.width, self.drop.height) {
             self.drop.width = nw;
             self.drop.height = nh;
+            self.drop.top = self.drop.top.min(self.drop.matches.len().saturating_sub(jw::rows_in(list(nw, nh))));
             // Dragging the left or top edge keeps the opposite one still.
             let shift = |d: i8, from: u32, to: u32| if d < 0 { ((from as f64 - to as f64) * scale).round() as i32 } else { 0 };
             let pos = (origin.0 + shift(dir.0, size.0, nw), origin.1 + shift(dir.1, size.1, nh));
@@ -435,8 +440,7 @@ impl App {
 /// G-Drop's full-screen button at `x`, beside close (at `close`): the
 /// close button's face with a box where its X is, in the skin's colors.
 fn full_button(frame: &mut Frame, x: i32, close: i32) {
-    let w = frame.width as i32;
-    let at = |f: &Frame, dx: i32, dy: i32| f.pixels.get(((3 + dy) * w + close + dx) as usize).copied().unwrap_or(0);
+    let at = |f: &Frame, dx: i32, dy: i32| f.get(close + dx, 3 + dy);
     for dy in 0..9 {
         for dx in 0..9 {
             let c = at(frame, dx, dy);

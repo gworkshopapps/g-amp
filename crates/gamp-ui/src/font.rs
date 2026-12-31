@@ -115,7 +115,15 @@ fn foreign(c: char) -> bool {
     !c.is_ascii() && fonts()[0].lookup_glyph_index(c) == 0
 }
 
+/// Marks nobody is meant to see: joiners, directions, which picture of a letter.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0100}'..='\u{e01ef}')
+}
+
 fn glyph(c: char, px: f32, bold: bool) -> Glyph {
+    if unseen(c) {
+        return Default::default();
+    }
     let key = (c, (px * 4.0) as u32, bold);
     let mut cache = cache().lock().unwrap();
     if let Some(g) = cache.get(&key) {
@@ -143,6 +151,9 @@ pub fn measure(text: &str, px: f32, bold: bool) -> i32 {
 }
 
 fn advance(c: char, px: f32, bold: bool) -> f32 {
+    if unseen(c) {
+        return 0.0;
+    }
     match foreign(c) {
         true => glyph(c, px, bold).0.advance_width,
         false => fonts()[bold as usize].metrics(c, px).advance_width,
@@ -151,7 +162,7 @@ fn advance(c: char, px: f32, bold: bool) -> f32 {
 
 /// How much of `text` (in bytes) fits `max_w` with `more` pixels behind it.
 /// It looks no further than that: a title can be thousands of letters long.
-fn fitting(text: &str, px: f32, max_w: i32, bold: bool, more: f32) -> usize {
+pub(crate) fn fitting(text: &str, px: f32, max_w: i32, bold: bool, more: f32) -> usize {
     let mut w = more;
     for (i, c) in text.char_indices() {
         w += advance(c, px, bold);

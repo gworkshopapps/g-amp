@@ -85,16 +85,31 @@ pub fn tf(s: &str, args: &[&dyn Display]) -> String {
 
 /// `s` with each `{}` (or `{0}`, `{1}`…) filled in.
 pub fn fill(s: &str, args: &[&dyn Display]) -> String {
-    let mut out = s.to_owned();
-    for (i, a) in args.iter().enumerate() {
-        out = out.replace(&format!("{{{i}}}"), &a.to_string());
-    }
-    for a in args {
-        if let Some(at) = out.find("{}") {
-            out.replace_range(at..at + 2, &a.to_string());
+    // Once from left to right: a song or file may have braces in its name too.
+    let (mut out, mut rest, mut next) = (String::new(), s, 0);
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let end = rest.find('}').unwrap_or(0);
+        let which = match rest.get(1..end) {
+            Some("") => {
+                next += 1;
+                Some(next - 1)
+            }
+            n => n.and_then(|n| n.parse().ok()),
+        };
+        match which.and_then(|i: usize| args.get(i)) {
+            Some(a) => {
+                out.push_str(&a.to_string());
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
         }
     }
-    out
+    out + rest
 }
 
 /// For the main window's little display, whose skin font has only A to Z:

@@ -142,6 +142,9 @@ pub struct Win {
     pub ime: bool,
     /// It was just switched on, with the focus already here (X11: see `x11_refocus`).
     pub ime_new: bool,
+    /// The size the system gives a window that isn't there.
+    #[cfg(test)]
+    pub screen_px: Option<(u32, u32)>,
 }
 
 // Closed windows wait here until the event loop's pass ends (Linux).
@@ -171,7 +174,7 @@ pub fn release_closed() {
 
 impl Win {
     pub fn headless() -> Win {
-        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, refocused: false, ime: false, ime_new: false, shrink: None }
+        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, refocused: false, ime: false, ime_new: false, shrink: None, #[cfg(test)] screen_px: None }
     }
 
     /// A borderless window `size` logical pixels big at `pos` (desktop units).
@@ -231,6 +234,8 @@ impl Win {
                 let s = w.inner_size();
                 (s.width, s.height)
             }
+            #[cfg(test)]
+            None if self.screen_px.is_some() => self.screen_px.unwrap_or_default(),
             None => (self.frame.width, self.frame.height),
         }
     }

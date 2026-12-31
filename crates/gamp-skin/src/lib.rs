@@ -333,12 +333,13 @@ impl Skin {
         self.sheets.get(sheet)
     }
 
-    /// A sprite's sheet and rectangle, if this skin has it (some skins'
-    /// sheets are smaller than the format allows).
+    /// A sprite's sheet and rectangle, if this skin has it: as much as there
+    /// is (some skins' sheets are a row or two smaller than the format says).
     pub fn sprite(&self, name: &str) -> Option<(&RgbaImage, Rect)> {
         let (sheet, rect) = sprite_table().get(name)?;
         let img = self.sheets.get(sheet)?;
-        (rect.x + rect.width <= img.width() && rect.y + rect.height <= img.height()).then_some((img, *rect))
+        let part = Rect { width: rect.width.min(img.width().saturating_sub(rect.x)), height: rect.height.min(img.height().saturating_sub(rect.y)), ..*rect };
+        (part.width > 0 && part.height > 0).then_some((img, part))
     }
 }
 
