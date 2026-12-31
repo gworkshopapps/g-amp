@@ -38,6 +38,9 @@ fn probe() -> &'static Probe {
     })
 }
 
+/// So many damaged frames in a row (some 4 s) are a kind of sound we can't play.
+const MOST_BAD: u32 = 200;
+
 /// Damaged frames passed over since Gamp opened.
 pub static DAMAGED: AtomicU64 = AtomicU64::new(0);
 
@@ -105,6 +108,8 @@ pub struct Media {
     buf: Vec<f32>,
     /// After an accurate seek: frames still to drop before the target.
     skip: u64,
+    /// Damaged frames in a row.
+    bad: u32,
     /// ReplayGain, as a factor (1.0 when the file has none).
     gain: f32,
     /// The time this file begins at (a stream's tail), and how to open
@@ -244,7 +249,14 @@ impl PastTag {
     fn wrap(mut inner: Box<dyn MediaSource>) -> Box<dyn MediaSource> {
         let mut h = [0u8; 16];
         let base = match std::io::Read::read_exact(&mut inner, &mut h) {
-            Ok(()) => refused_id3(&h),
+            Ok(()) => refused_id3(&h).or_else(|| {
+                // An MP4 behind a tag: symphonia counts its places from the start of the file.
+                let end = id3_len(&h)?;
+                let mut next = [0u8; 8];
+                std::io::Seek::seek(&mut inner, std::io::SeekFrom::Start(end)).ok()?;
+                std::io::Read::read_exact(&mut inner, &mut next).ok()?;
+                (&next[4..] == b"ftyp").then_some(end)
+            }),
             Err(_) => None,
         };
         let start = base.unwrap_or(0);
@@ -269,11 +281,28 @@ fn refused_id3(h: &[u8; 16]) -> Option<u64> {
         4 => marked && (h[14] != 1 || h[15] & 0x40 != 0),
         _ => true,
     };
-    if &h[..3] != b"ID3" || !refused || version == 0xff || h[6..10].iter().any(|b| b & 0x80 != 0) {
+    id3_len(h).filter(|_| refused)
+}
+
+/// Where an ID3v2 tag ends.
+fn id3_len(h: &[u8; 16]) -> Option<u64> {
+    if &h[..3] != b"ID3" || h[3] == 0xff || h[6..10].iter().any(|b| b & 0x80 != 0) {
         return None;
     }
-    let size = h[6..10].iter().fold(0u64, |n, b| n << 7 | u64::from(*b));
-    Some(10 + size)
+    Some(10 + h[6..10].iter().fold(0u64, |n, b| n << 7 | u64::from(*b)))
+}
+
+/// Seconds up to the last whole page of an Ogg file, by its sample count.
+fn last_page(path: &std::path::Path, rate: u32) -> Option<f64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    // (A page is 64 KB at most.)
+    let from = f.metadata().ok()?.len().saturating_sub(256 << 10);
+    let mut end = Vec::new();
+    f.seek(SeekFrom::Start(from)).ok()?;
+    f.take(256 << 10).read_to_end(&mut end).ok()?;
+    let samples = end.windows(14).rev().filter(|w| w.starts_with(b"OggS\0")).map(|w| i64::from_le_bytes(w[6..14].try_into().unwrap())).find(|n| *n > 0)?;
+    Some(samples as f64 / f64::from(rate.max(1))).filter(|d| *d < 1e6)
 }
 
 impl std::io::Read for PastTag {
@@ -310,6 +339,12 @@ impl Source {
                 let media = |source, duration, fragmented| Input::Media { source, ext: ext.clone(), duration, fragmented, start: 0.0, reopen: None };
                 let mut plain = Source::open(media(Box::new(std::fs::File::open(&path)?), None, false))?;
                 let Source::Media(m) = &mut plain else { return Ok(plain) };
+                if m.info.duration.is_none() && m.reader().format_info().short_name == "ogg" {
+                    // Cut short, or a page is damaged: as long as its last whole page says.
+                    if let Some(d) = last_page(&path, m.info.rate) {
+                        return Source::open(media(Box::new(std::fs::File::open(&path)?), Some(d), false));
+                    }
+                }
                 if !m.is_mpeg() {
                     return Ok(plain);
                 }
@@ -391,7 +426,7 @@ impl Source {
                     kbps,
                     seekable: seekable && duration.is_some(),
                 };
-                Ok(Source::Media(Media { track: id, params, format: Some(format), ext, ended: false, decoder, info, buf: Vec::new(), skip: 0, gain, start, reopen }))
+                Ok(Source::Media(Media { track: id, params, format: Some(format), ext, ended: false, decoder, info, buf: Vec::new(), skip: 0, bad: 0, gain, start, reopen }))
             }
         }
     }
@@ -431,6 +466,13 @@ impl Source {
                         m.next_stream()?;
                         continue;
                     }
+                    // Half a frame that looks like another kind of header (a radio station
+                    // after a new connection): the reader is past it and goes on.
+                    Err(SymError::DecodeError(_) | SymError::Unsupported(_)) if m.bad < MOST_BAD => {
+                        DAMAGED.fetch_add(1, Ordering::Relaxed);
+                        m.bad += 1;
+                        continue;
+                    }
                     Err(e) => return Err(e.into()),
                 };
                 if packet.track_id != m.track {
@@ -445,10 +487,16 @@ impl Source {
                     went = m.decoder.decode(&packet).map(|_| ());
                 }
                 match went {
-                    Ok(()) => {}
-                    // A damaged frame: skip it, as players do.
-                    Err(SymError::DecodeError(_)) => {
+                    Ok(()) => m.bad = 0,
+                    // A damaged frame: skip it, as players do. The AAC and ALAC decoders
+                    // call it the end of the data or not supported; only when nothing
+                    // but that comes is it what it says.
+                    Err(e @ (SymError::DecodeError(_) | SymError::IoError(_) | SymError::Unsupported(_))) => {
                         DAMAGED.fetch_add(1, Ordering::Relaxed);
+                        m.bad += 1;
+                        if m.bad > MOST_BAD && !matches!(e, SymError::DecodeError(_)) {
+                            return Err(e.into());
+                        }
                         continue;
                     }
                     Err(e) => return Err(e.into()),
@@ -518,6 +566,15 @@ impl Source {
                         *m = n;
                         return Ok(());
                     }
+                }
+                // Symphonia takes ADPCM's samples for its blocks and lands far past
+                // the end: from the start, then, and through what comes before.
+                use symphonia::core::codecs::audio::well_known::{CODEC_ID_ADPCM_IMA_WAV, CODEC_ID_ADPCM_MS};
+                if matches!(m.params.codec, CODEC_ID_ADPCM_IMA_WAV | CODEC_ID_ADPCM_MS) {
+                    m.from_the_start()?;
+                    m.ended = false;
+                    m.skip = (secs * f64::from(m.info.rate)) as u64;
+                    return Ok(());
                 }
                 // MP4 and CAF readers can't seek once they've read to the end, and WebM's
                 // keeps what it had read for the old place.
