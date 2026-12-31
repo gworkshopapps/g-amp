@@ -1,7 +1,7 @@
 //! A look at the fixes of the second round (December 30, 2026): what they missed or broke.
 use std::sync::{Arc, Mutex};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::sources::{self, Account, Kind};
 use crate::store;
@@ -59,4 +59,21 @@ async fn webdav_hides_the_recycle_bin_of_a_qnap() {
     let acc = Account { id: "webdav-fx3".into(), kind: Kind::Webdav, name: "nas".into(), url: format!("{}/m", serve(app).await), ..Default::default() };
     let l = sources::webdav::browse(&acc, "files").await.ok().unwrap();
     assert_eq!(l.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Own"]);
+}
+
+/// No room at the first start; Gamp was set up meanwhile (volume, reports off, a key), no song opened.
+#[test]
+fn settings_made_meanwhile_stay() {
+    let root = std::env::temp_dir().join(format!("gamp-fix2-adopt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (old, new) = (root.join("rocks.winamphub.player"), root.join("co.fillinthe.gamp"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(root.join("co.fillinthe.again"), "").unwrap();
+    std::fs::write(old.join("session.json"), json!({ "volume": 1.0, "tracks": [{ "path": "/m/a.mp3" }] }).to_string()).unwrap();
+    std::fs::write(new.join("session.json"), json!({ "volume": 0.3, "stats_told": true, "stats_off": true, "keys": { "play:next": "N" }, "tracks": [] }).to_string()).unwrap();
+    crate::adopt_old_data(&new);
+    let s: Value = serde_json::from_slice(&std::fs::read(new.join("session.json")).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!((s["tracks"].as_array().map(Vec::len), &s["volume"], &s["stats_off"], &s["keys"]["play:next"]), (Some(1), &json!(0.3), &json!(true), &json!("N")), "songs of the old list; volume, reports off and a key set in Gamp");
 }

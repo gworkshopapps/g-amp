@@ -75,8 +75,7 @@ pub fn combo(m: ModifiersState, key: &Key) -> Option<String> {
     if m.alt_key() {
         s += "Alt+";
     }
-    // (+ is Shift and = on many keyboards, and a key of its own on others.)
-    if m.shift_key() && !matches!(key, Key::Character(c) if matches!(c.as_str(), "+" | "=")) {
+    if m.shift_key() {
         s += "Shift+";
     }
     Some(s + &name)
@@ -147,7 +146,9 @@ impl Keys {
         // (The person's own first: a key they chose may be a newer version's default.)
         let ids = || COMMANDS.iter().map(|c| c.0);
         let own = |id: &&str| self.custom.contains_key(*id);
-        (!combo.is_empty()).then(|| ids().filter(own).chain(ids().filter(|id| !own(id))).find(|id| self.key(id) == combo)).flatten()
+        let find = |combo: &str| (!combo.is_empty()).then(|| ids().filter(own).chain(ids().filter(|id| !own(id))).find(|id| self.key(id) == combo)).flatten();
+        // (+ is Shift and = on many keyboards: without a command of its own, it's the = key's.)
+        find(combo).or_else(|| find(&format!("{}=", combo.strip_suffix("Shift+=")?)))
     }
 
     /// Gives `id` the key `k`; `steal` takes it from the command that has it.

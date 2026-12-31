@@ -2,6 +2,27 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## 0.3.61 (2027-01-02)
+
+A big check of all of Gamp's code. The most important of what it fixed:
+
+- Synology: songs in the playlist play again after the computer slept or the NAS restarted.
+- One damaged spot in an AAC or Apple Lossless song no longer ends the song, and AAC radio stations keep playing.
+- Plex and Jellyfin: Gamp makes sure it's your own server before it signs in, also when a server sends it on to another address. A server you removed stays removed. One NAS that doesn't answer no longer holds up the others.
+- Files on a slow or sleeping drive no longer freeze Gamp's windows: covers, File Info, Favorites, skins and presets.
+- Titles in Russian, Greek, Japanese, Korean, Czech and other scripts show in the main window.
+- Playlist: with several songs selected, a click on one selects just that one, so Delete no longer takes them all. A radio station after a song starts. Songs added while shuffling don't bring back the ones already played.
+- Podcasts and books that come up by themselves go on where you left them.
+- Sound: no crackle from the volume slider and no click from Pause. "Stop after this track" plays the song to its end with a crossfade, too. 5.1 and 7.1 files: the speakers at the back are heard.
+- Recordings and downloads without a length in them, and WAV files from a recorder that lost its power, play and can be moved in.
+- G-Drop: the picture isn't stretched in full screen, and its button for that can be seen on every screen.
+- Changing the size, or moving to a screen with another scale, keeps Gamp's windows where they belong. Slow scrolling with a trackpad works in every list.
+- Scrobbling: a song on repeat counts each time, with the right time.
+- Two people signed in on one computer can both use Gamp, and another program on Gamp's port no longer stops radio and streaming.
+- Windows: Gamp's questions come up in front. An update is only installed when it carries our signature.
+- Linux: questions show on older systems, too, and connecting to a share no longer holds up everything else.
+- `gamp --selftest` leaves your playlist and settings alone.
+
 ## 0.3.60 (2026-12-30)
 
 - On Windows, Gamp could stop reacting at its very first start: it waited for an answer to a question nobody could see. Now the question shows, and Gamp keeps working while it's open.

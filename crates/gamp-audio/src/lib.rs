@@ -1034,7 +1034,10 @@ impl Worker {
                 let heard = self.heard();
                 // Its start may be mixed over the heard one's last seconds: those
                 // are decoded again, to be heard to the end.
-                if let Some(at) = self.next_behind().filter(|_| self.crossfade_secs() > 0.0 && self.done.iter().any(|(id, _)| Some(*id) == heard)) {
+                // (Not in a stream that can't go back.)
+                let back = self.crossfade_secs() > 0.0 && self.done.iter().any(|(id, s)| Some(*id) == heard && s.info().seekable);
+                if let Some(at) = self.next_behind().filter(|_| back) {
+                    self.cut_next(); // at once: going back may take a slow server some time
                     self.back_to_audible();
                     self.opening = None;
                     return self.command(Cmd::Seek(at));
@@ -1324,3 +1327,5 @@ impl Worker {
 
 #[cfg(test)]
 mod round2_tests;
+#[cfg(test)]
+mod waiting_tests;

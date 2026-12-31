@@ -114,17 +114,20 @@ pub fn adopt_old_data(data: &std::path::Path) {
     }
     /// Into what is there since, file by file.
     fn merge(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-        // Gamp's own list is written each time it closes: empty, it doesn't count.
-        let empty = |p: &std::path::Path| {
-            let v: serde_json::Value = std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            v["tracks"].as_array().is_none_or(|t| t.is_empty())
-        };
+        let session = |p: &std::path::Path| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<serde_json::Map<_, _>>(&b).ok());
         for e in std::fs::read_dir(from)?.flatten() {
             let target = to.join(e.file_name());
             if e.path().is_dir() && target.is_dir() {
                 merge(&e.path(), &target)?;
-            } else if !target.exists() || e.file_name() == "session.json" && empty(&target) {
+            } else if !target.exists() {
                 std::fs::rename(e.path(), target)?;
+            } else if e.file_name() == "session.json" {
+                // Written each time Gamp closes. No song in it: the old list goes in, the settings made since stay.
+                let (Some(old), Some(mut new)) = (session(&e.path()), session(&target)) else { continue };
+                if new.get("tracks").and_then(|t| t.as_array()).is_none_or(|t| t.is_empty()) {
+                    new.extend(old.into_iter().filter(|(k, _)| matches!(k.as_str(), "tracks" | "current" | "position")));
+                    store::write_beside(&target, &serde_json::to_vec(&new)?, false)?;
+                }
             }
         }
         Ok(())

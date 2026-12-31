@@ -343,3 +343,54 @@ fn resizing_g_drop_while_paused_keeps_the_picture() {
     let after = lit(&app);
     assert!(after > before * 0.5, "{:.0}% of the picture was lit, after the resize {:.1}%", before * 100.0, after * 100.0);
 }
+
+fn place(app: &mut App, k: Kind, x: i32, y: i32) {
+    app.redraw(k);
+    let w = app.wins.get_mut(&k).unwrap();
+    w.show(true);
+    w.move_to(x, y);
+}
+
+/// Repeat, one podcast that was gone on with at 40 s: the second time from its start.
+#[test]
+fn a_repeated_episode_begins_at_its_start() {
+    let mut app = playing("again", 1, 60);
+    app.playlist.entries[0].spoken = true;
+    app.set_repeat(true);
+    let key = app.playlist.entries[0].file_key();
+    app.places.remember(&key, 40.0);
+    app.play_index(0);
+    until(&mut app, "from its place", |a| a.main.state == PlayState::Playing && a.main.elapsed > 40.1);
+    let first = app.player.status().track;
+    app.seek(57.0);
+    until(&mut app, "the second time", |a| a.player.status().track > first);
+    ticks(&mut app, 0.5);
+    assert!(app.main.elapsed < 20.0, "the second time through it began at {:.0} s", app.main.elapsed);
+}
+
+/// The playlist docked at the right of the main window; bigger and smaller again.
+#[test]
+fn another_size_leaves_the_playlist_at_the_side() {
+    let mut app = App::new(OutputKind::Null, None).unwrap();
+    place(&mut app, Kind::Main, 100, 100);
+    let m = app.rect(Kind::Main).unwrap();
+    place(&mut app, Kind::Eq, 100, m.bottom());
+    place(&mut app, Kind::Playlist, m.right(), 100);
+    app.wins.get_mut(&Kind::Library).unwrap().show(false);
+    app.wins.get_mut(&Kind::Vis).unwrap().show(false);
+    app.menu_action("zoom:in", None);
+    app.menu_action("zoom:out", None);
+    assert_eq!(app.win(Kind::Playlist).unwrap().pos, (m.right(), 100), "the playlist, which was docked at the right");
+}
+
+/// Ctrl and + didn't work, so somebody gave Bigger the key themselves.
+#[test]
+fn a_key_chosen_with_shift_and_plus_still_works() {
+    let mut app = App::new(OutputKind::Null, None).unwrap();
+    app.keys = crate::keys::Keys::load([("zoom:in".to_owned(), "Ctrl+Shift+=".to_owned())].into());
+    assert_eq!(app.keys.key("zoom:in"), "Ctrl+Shift+=", "kept from before");
+    app.modifiers = ModifiersState::CONTROL | ModifiersState::SHIFT;
+    app.bare_key = Some(Key::Character("=".into()));
+    app.key_in(Kind::Main, &Key::Character("+".into()), Some("+"), None);
+    assert_eq!(app.size, 1.1);
+}

@@ -922,7 +922,7 @@ impl App {
     }
 
     pub(crate) fn set_size(&mut self, size: f64) {
-        self.size = size.clamp(1.0, 3.0);
+        let was = std::mem::replace(&mut self.size, size.clamp(1.0, 3.0));
         self.close_menus();
         let top = self.win(Kind::Main).map(|w| w.pos);
         // Those docked to the main window follow; one parked elsewhere stays there.
@@ -930,6 +930,8 @@ impl App {
         let rects: Vec<Rect> = kinds.iter().filter_map(|k| self.rect(*k)).collect();
         let main = kinds.iter().position(|k| *k == Kind::Main);
         let docked: Vec<Kind> = main.map(|m| layout::docked_group(&rects, m).into_iter().map(|i| kinds[i]).collect()).unwrap_or_default();
+        // The main window's place and size before, and another's: one beside it stays beside it.
+        let before = |k: Kind| main.zip(kinds.iter().position(|o| *o == k)).map(|(m, i)| (rects[m], rects[i]));
         for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Jump, Kind::Info] {
             self.resize_window(k);
         }
@@ -937,7 +939,19 @@ impl App {
         if let (Some((x, y)), Some(scale)) = (top, self.win(Kind::Main).map(Win::scale)) {
             let mut next = y + (self.logical_size(Kind::Main).height as f64 * scale) as i32;
             for k in [Kind::Eq, Kind::Playlist] {
-                if docked.contains(&k) {
+                let beside = before(k).filter(|(m, r)| docked.contains(&k) && (r.x - m.x).abs() > 1);
+                if let (Some((m, r)), Some(m2), Some(r2)) = (beside, self.rect(Kind::Main), self.rect(k)) {
+                    // Edge to edge as before; anything else in proportion.
+                    let far = |d: i32, main: (i32, i32), own: (i32, i32)| match d {
+                        d if (d - main.0).abs() <= 1 => main.1,
+                        d if (d + own.0).abs() <= 1 => -own.1,
+                        d => (f64::from(d) * self.size / was).round() as i32,
+                    };
+                    let to = (x + far(r.x - m.x, (m.w, m2.w), (r.w, r2.w)), y + far(r.y - m.y, (m.h, m2.h), (r.h, r2.h)));
+                    if let Some(w) = self.wins.get_mut(&k) {
+                        w.move_to(to.0, to.1);
+                    }
+                } else if docked.contains(&k) {
                     if let Some(w) = self.wins.get_mut(&k) {
                         w.move_to(x, next);
                     }
@@ -1128,7 +1142,9 @@ impl App {
                     let spoken = entry.spoken || self.playlist.entries.get(index).is_some_and(|e| e.spoken);
                     self.player.set_crossfade(if spoken { 0.0 } else { self.crossfade });
                     self.player.set_next_speed(if entry.spoken { self.speed } else { 1.0 });
-                    let id = self.player.queue_as(key, input, self.begins_at(&entry));
+                    // On Repeat it begins again, not where it was gone on with.
+                    let again = self.playlist.entries.get(index).is_some_and(|e| e.file_key() == entry.file_key());
+                    let id = self.player.queue_as(key, input, if again { entry.start } else { self.begins_at(&entry) });
                     self.ids.insert(id, row);
                     return true;
                 }
