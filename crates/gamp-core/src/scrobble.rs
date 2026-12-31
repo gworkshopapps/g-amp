@@ -4,7 +4,7 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -103,25 +103,34 @@ fn lastfm_creds() -> anyhow::Result<(&'static str, &'static str)> {
 enum Cmd {
     Services(Vec<Service>),
     NowPlaying(Track),
-    Played(Track, i64),
+    Played,
 }
 
 pub struct Scrobbler {
     tx: Sender<Cmd>,
+    path: PathBuf,
+    /// The services signed in to, and what waits for them (on disk too).
+    waiting: Waiting,
 }
+
+type Waiting = Arc<Mutex<(Vec<Kind>, Vec<Queued>)>>;
 
 impl Scrobbler {
     pub fn new(data_dir: &Path) -> Scrobbler {
         let (tx, rx) = mpsc::channel();
         let path = data_dir.join(QUEUE_FILE);
-        let spawned = std::thread::Builder::new().name("gamp-scrobble".into()).spawn(move || Worker::new(path).run(rx));
+        let worker = Worker::new(path.clone());
+        let waiting = worker.queue.clone();
+        let spawned = std::thread::Builder::new().name("gamp-scrobble".into()).spawn(move || worker.run(rx));
         if let Err(e) = spawned {
             log::warn!("scrobbling is off: {e}");
         }
-        Scrobbler { tx }
+        Scrobbler { tx, path, waiting }
     }
 
-    pub fn set_services(&self, services: Vec<Service>) {
+    pub fn set_services(&self, mut services: Vec<Service>) {
+        services.retain(|s| s.kind() != Kind::LastFm || lastfm_available());
+        self.waiting.lock().unwrap().0 = services.iter().map(Service::kind).collect();
         let _ = self.tx.send(Cmd::Services(services));
     }
 
@@ -134,7 +143,15 @@ impl Scrobbler {
     /// A play that counts (see `rule_met`), which started at `started_unix`.
     pub fn played(&self, t: &Track, started_unix: i64) {
         if t.usable() {
-            let _ = self.tx.send(Cmd::Played(t.clone(), started_unix));
+            // On disk here and now: the thread may be busy sending for a while,
+            // and Gamp may be closed before it gets to this one.
+            let mut w = self.waiting.lock().unwrap();
+            for service in w.0.clone() {
+                push(&mut w.1, Queued { service, track: t.clone(), at: started_unix });
+            }
+            save(&self.path, &w.1);
+            drop(w);
+            let _ = self.tx.send(Cmd::Played);
         }
     }
 
@@ -150,34 +167,26 @@ impl Scrobbler {
 
 struct Worker {
     path: PathBuf,
-    queue: Vec<Queued>,
+    queue: Waiting,
     services: Vec<Service>,
     retry_at: Option<Instant>,
 }
 
 impl Worker {
     fn new(path: PathBuf) -> Worker {
-        Worker { queue: load_queue(&path), path, services: Vec::new(), retry_at: None }
+        Worker { queue: Arc::new(Mutex::new((Vec::new(), load_queue(&path)))), path, services: Vec::new(), retry_at: None }
     }
 
     fn run(mut self, rx: Receiver<Cmd>) {
         loop {
             let wait = self.retry_at.map_or(Duration::from_secs(3600), |t| t.saturating_duration_since(Instant::now()));
             match rx.recv_timeout(wait) {
-                Ok(Cmd::Services(mut s)) => {
-                    s.retain(|s| s.kind() != Kind::LastFm || lastfm_available());
+                Ok(Cmd::Services(s)) => {
                     self.services = s;
                     self.flush();
                 }
                 Ok(Cmd::NowPlaying(t)) => self.now_playing(t),
-                Ok(Cmd::Played(t, at)) => {
-                    for s in &self.services {
-                        push(&mut self.queue, Queued { service: s.kind(), track: t.clone(), at });
-                    }
-                    // On disk before sending, so a crash mid-send loses nothing.
-                    self.save();
-                    self.flush();
-                }
+                Ok(Cmd::Played) => self.flush(),
                 Err(RecvTimeoutError::Timeout) => self.flush(),
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -214,12 +223,12 @@ impl Worker {
             let most = if kind == Kind::ListenBrainz { LB_BATCH } else { LASTFM_BATCH };
             let mut size = most;
             loop {
-                let batch: Vec<Queued> = self.queue.iter().filter(|q| q.service == kind).take(size).cloned().collect();
+                let batch: Vec<Queued> = self.queue.lock().unwrap().1.iter().filter(|q| q.service == kind).take(size).cloned().collect();
                 if batch.is_empty() {
                     break;
                 }
                 let n = batch.len();
-                match send(&s, batch) {
+                match send(&s, batch.clone()) {
                     Ok(()) => {}
                     // One bad play turns the whole batch down: halve it until only that one is left.
                     Err(e) if e.is::<Refused>() && n > 1 => {
@@ -234,16 +243,17 @@ impl Worker {
                     }
                 }
                 size = most;
-                remove_first(&mut self.queue, kind, n);
-                self.save();
+                let mut w = self.queue.lock().unwrap();
+                remove(&mut w.1, batch);
+                save(&self.path, &w.1);
             }
         }
     }
+}
 
-    fn save(&self) {
-        if let Err(e) = save_queue(&self.path, &self.queue) {
-            log::warn!("couldn't save the scrobble queue: {e}");
-        }
+fn save(path: &Path, queue: &[Queued]) {
+    if let Err(e) = save_queue(path, queue) {
+        log::warn!("couldn't save the scrobble queue: {e}");
     }
 }
 
@@ -268,15 +278,14 @@ fn push(queue: &mut Vec<Queued>, q: Queued) {
     }
 }
 
-/// Drops the first `n` entries for `kind`: the batch just sent.
-fn remove_first(queue: &mut Vec<Queued>, kind: Kind, n: usize) {
-    let mut left = n;
-    queue.retain(|q| {
-        let hit = q.service == kind && left > 0;
-        if hit {
-            left -= 1;
+/// Takes out the batch just sent. (New plays may have come in behind it, and the oldest gone.)
+fn remove(queue: &mut Vec<Queued>, mut sent: Vec<Queued>) {
+    queue.retain(|q| match sent.iter().position(|s| s == q) {
+        Some(i) => {
+            sent.remove(i);
+            false
         }
-        !hit
+        None => true,
     });
 }
 
@@ -533,7 +542,8 @@ mod tests {
         assert_eq!(q[0].at, 5, "oldest dropped first");
         save_queue(&path, &q).unwrap();
         assert_eq!(load_queue(&path), q);
-        remove_first(&mut q, Kind::LastFm, 2);
+        let sent = vec![q[0].clone(), q[2].clone()];
+        remove(&mut q, sent);
         assert_eq!(q.iter().take(3).map(|x| x.at).collect::<Vec<_>>(), vec![6, 8, 9]);
         save_queue(&path, &[]).unwrap();
         assert!(!path.exists());
@@ -548,7 +558,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut w = Worker::new(dir.join(QUEUE_FILE));
         w.services = vec![Service::ListenBrainz { token: "t".into() }];
-        w.queue = (0..150).map(|at| Queued { service: Kind::ListenBrainz, track: track("A", "T", "", None), at }).collect();
+        w.queue.lock().unwrap().1 = (0..150).map(|at| Queued { service: Kind::ListenBrainz, track: track("A", "T", "", None), at }).collect();
         let (mut sent, mut calls) = (Vec::new(), 0);
         w.flush_with(|_, batch| {
             calls += 1;
@@ -559,7 +569,7 @@ mod tests {
             Ok(())
         });
         assert_eq!(sent, (0..150).filter(|a| *a != 37 && *a != 120).collect::<Vec<_>>());
-        assert!(w.queue.is_empty() && w.retry_at.is_none());
+        assert!(w.queue.lock().unwrap().1.is_empty() && w.retry_at.is_none());
         assert!(calls < 60, "{calls} calls");
         std::fs::remove_dir_all(&dir).unwrap();
     }

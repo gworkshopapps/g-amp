@@ -71,19 +71,32 @@ pub fn adopt_old_data(data: &std::path::Path) {
     if data.exists() || !old.is_dir() {
         return;
     }
+    /// What can't be copied is passed over, files (the settings) before folders (caches, skins).
     fn copy(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
         std::fs::create_dir_all(to)?;
-        for e in std::fs::read_dir(from)? {
-            let e = e?;
+        let mut all: Vec<_> = std::fs::read_dir(from)?.flatten().map(|e| (e.file_type().is_ok_and(|t| t.is_dir()), e)).collect();
+        all.sort_by_key(|(dir, e)| (*dir, e.file_name()));
+        for (dir, e) in all {
             let target = to.join(e.file_name());
-            if e.file_type()?.is_dir() { copy(&e.path(), &target)? } else { std::fs::copy(e.path(), target).map(|_| ())? }
+            let done = if dir { copy(&e.path(), &target) } else { std::fs::copy(e.path(), &target).map(drop) };
+            if let Err(why) = done {
+                log::warn!("couldn't bring over {}: {why}", e.file_name().to_string_lossy());
+                if !dir {
+                    let _ = std::fs::remove_file(&target); // half of it is worse than none
+                }
+            }
         }
         Ok(())
     }
-    if let Err(e) = copy(&old, data) {
+    // Whole or not at all: cut off half way, the next start does it again.
+    let new = data.with_extension("new");
+    let _ = std::fs::remove_dir_all(&new);
+    if let Err(e) = copy(&old, &new).and_then(|_| std::fs::rename(&new, data)) {
         log::warn!("couldn't bring over the old settings: {e}");
     }
 }
 
 #[cfg(test)]
 mod net_tests;
+#[cfg(test)]
+mod review_tests;

@@ -133,12 +133,47 @@ pub async fn connect_manual(acc: &mut Account) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Finds an address that answers right now. The token stays out of it (this
-/// page needs none): away from home, a home address can be someone else's.
+/// Whether this person's server answers there. The token stays out of it
+/// (this page needs none): away from home, a home address can be someone else's.
+async fn is_mine(acc: &Account, url: &str, wait: Duration) -> bool {
+    let req = plex_headers(acc.http().get(format!("{url}/identity")), "").timeout(wait);
+    let Ok(r) = req.send().await else { return false };
+    if !r.status().is_success() {
+        return false;
+    }
+    // (Added long ago by hand: nothing to compare with.)
+    acc.user_id.is_empty() || crate::http::json::<Value>(r).await.is_ok_and(|v| s(&v["MediaContainer"]["machineIdentifier"]) == acc.user_id)
+}
+
+/// The account at an address that is this person's server for sure, before
+/// the token goes there. A certificate says so by itself; plain http is
+/// asked, again after a minute (another network may have come).
+pub(super) async fn sure(acc: &Account) -> Result<Account, ApiError> {
+    static ASKED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+    let told = |a: &Account| format!("{} {}", a.user_id, a.base());
+    let known = |a: &Account| ASKED.lock().unwrap().get_or_insert_default().get(&told(a)).is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+    if acc.user_id.is_empty() || acc.base().starts_with("https://") && !acc.insecure || known(acc) {
+        return Ok(acc.clone());
+    }
+    let mut now = acc.clone();
+    if !is_mine(acc, acc.base(), Duration::from_secs(4)).await && pick(&mut now).await.is_err() {
+        // A disk that has to start up first takes longer.
+        now = acc.clone();
+        if !is_mine(acc, acc.base(), crate::http::QUIET).await {
+            return Err(bad_gateway(format!("Can't reach {} at any of its addresses", acc.name)));
+        }
+    }
+    ASKED.lock().unwrap().get_or_insert_default().insert(told(&now), Instant::now());
+    if now.url != acc.url {
+        let _ = update_account(now.clone()).await;
+    }
+    Ok(now)
+}
+
+/// Finds an address where this person's server answers right now.
 pub(super) async fn pick(acc: &mut Account) -> Result<(), ApiError> {
     for url in acc.alt_urls.clone() {
-        let req = plex_headers(acc.http().get(format!("{url}/identity")), "").timeout(Duration::from_secs(4));
-        if matches!(req.send().await, Ok(r) if r.status().is_success()) {
+        if is_mine(acc, &url, Duration::from_secs(4)).await {
             acc.url = url;
             return Ok(());
         }
@@ -147,6 +182,7 @@ pub(super) async fn pick(acc: &mut Account) -> Result<(), ApiError> {
 }
 
 async fn get(acc: &Account, path: &str) -> Result<Value, ApiError> {
+    let acc = &sure(acc).await?;
     let send = |base: String| plex_headers(acc.http().get(format!("{base}{path}")), &acc.token).send();
     let res = match send(acc.base().to_owned()).await {
         Ok(r) => r,
@@ -157,7 +193,7 @@ async fn get(acc: &Account, path: &str) -> Result<Value, ApiError> {
                 return Err(unreachable(&acc.name, e));
             }
             let res = send(fresh.base().to_owned()).await.map_err(|e| unreachable(&acc.name, e))?;
-            let _ = save_account(fresh).await;
+            let _ = update_account(fresh).await;
             res
         }
         Err(e) => return Err(unreachable(&acc.name, e)),

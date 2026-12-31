@@ -6,6 +6,7 @@
 //! one of the ID's own whose certificate is good.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -238,7 +239,7 @@ pub async fn is_quickconnect(id: &str) -> Result<(), ApiError> {
     let name = maybe_quickconnect(&acc).ok_or_else(|| not_found("That NAS"))?;
     acc.url = format!("https://{name}.quickconnect.to");
     connect(&mut acc, "").await?;
-    save_account(acc).await
+    update_account(acc).await
 }
 
 /// An account with the addresses its password may go to, whatever an older
@@ -310,9 +311,12 @@ pub async fn connect(acc: &mut Account, otp: &str) -> Result<(), ApiError> {
 
 async fn session(kept: &Account, fresh: bool) -> Result<Session, ApiError> {
     let acc = &settled(kept)?;
-    let mut all = sessions().lock().await;
+    // One sign-in at a time for each NAS: one that hangs doesn't hold up another.
+    static DOORS: Mutex<Option<HashMap<String, Arc<AsyncMutex<()>>>>> = Mutex::new(None);
+    let door = DOORS.lock().unwrap().get_or_insert_default().entry(acc.id.clone()).or_default().clone();
+    let _one = door.lock().await;
     if !fresh {
-        if let Some(s) = all.get(&acc.id) {
+        if let Some(s) = sessions().lock().await.get(&acc.id) {
             return Ok(s.clone());
         }
     }
@@ -327,7 +331,7 @@ async fn session(kept: &Account, fresh: bool) -> Result<Session, ApiError> {
             let mut fresh = acc.clone();
             pick(&mut fresh).await.map_err(|_| e)?;
             let r = login(&fresh, "").await?;
-            let _ = save_account(fresh).await;
+            let _ = update_account(fresh).await;
             r
         }
         Err(e) => {
@@ -340,9 +344,9 @@ async fn session(kept: &Account, fresh: bool) -> Result<Session, ApiError> {
     lost().lock().unwrap().remove(&acc.id);
     // Found at home: nothing left to ask, and the addresses it isn't to go to are gone.
     if acc.alt_urls != kept.alt_urls && !kept.alt_urls.is_empty() {
-        let _ = save_account(acc.clone()).await;
+        let _ = update_account(acc.clone()).await;
     }
-    all.insert(acc.id.clone(), s.clone());
+    sessions().lock().await.insert(acc.id.clone(), s.clone());
     Ok(s)
 }
 

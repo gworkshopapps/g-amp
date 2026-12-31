@@ -12,7 +12,14 @@ const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:displayname/></d:prop></d:propfind>"#;
 
 fn basic(acc: &Account) -> Option<String> {
-    (!acc.username.is_empty()).then(|| format!("Basic {}", STANDARD.encode(format!("{}:{}", acc.username, acc.password))))
+    let (mut name, mut password) = (acc.username.clone(), acc.password.clone());
+    if name.is_empty() {
+        // Typed into the address: http://ann:secret@nas/dav.
+        let u = url::Url::parse(&acc.url).ok()?;
+        let plain = |s: &str| urlencoding::decode(s).map_or_else(|_| s.to_owned(), |c| c.into_owned());
+        (name, password) = (plain(u.username()), plain(u.password().unwrap_or_default()));
+    }
+    (!name.is_empty()).then(|| format!("Basic {}", STANDARD.encode(format!("{name}:{password}"))))
 }
 
 /// The server's origin (scheme, host, port) and the folder path you gave.
@@ -31,6 +38,7 @@ struct Entry {
 }
 
 fn parse_multistatus(xml: &str) -> Result<Vec<Entry>, String> {
+    let xml = &*crate::http::clean_xml(xml);
     let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for r in doc.descendants().filter(|n| n.tag_name().name() == "response") {

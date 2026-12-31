@@ -108,7 +108,7 @@ pub struct Account {
 
 impl Account {
     pub fn http(&self) -> &'static reqwest::Client {
-        if self.insecure { insecure_client() } else { client() }
+        crate::http::own_client(self.insecure)
     }
 
     pub fn base(&self) -> &str {
@@ -393,6 +393,16 @@ pub async fn save_account(acc: Account) -> Result<(), ApiError> {
     let mut all = accounts().await;
     all.retain(|a| a.id != acc.id);
     all.push(acc);
+    store::write_json(ACCOUNTS, &all, true).await?;
+    Ok(())
+}
+
+/// The same for one that is there: removed meanwhile, it stays removed.
+pub async fn update_account(acc: Account) -> Result<(), ApiError> {
+    let _g = accounts_lock().lock().await;
+    let mut all = accounts().await;
+    let Some(a) = all.iter_mut().find(|a| a.id == acc.id) else { return Ok(()) };
+    *a = acc;
     store::write_json(ACCOUNTS, &all, true).await?;
     Ok(())
 }
@@ -725,7 +735,7 @@ async fn upstream(acc: &Account, id: &str) -> Result<Upstream, ApiError> {
     let mut up = match acc.kind {
         Kind::Subsonic => subsonic::media(acc, id),
         Kind::Jellyfin => jellyfin::media(acc, id),
-        Kind::Plex => plex::media(acc, id),
+        Kind::Plex => plex::media(&plex::sure(acc).await?, id),
         Kind::Synology => synology::media(acc, id).await?,
         Kind::Webdav => webdav::media(acc, id),
         Kind::Dropbox => dropbox::media(acc, id).await?,
@@ -740,7 +750,11 @@ pub async fn media(sid: &str, id: &str, sig: &str, headers: &HeaderMap) -> Resul
     if sign(sid, id) != sig {
         return Err(err(StatusCode::FORBIDDEN, "Not a track this app listed"));
     }
-    let acc = find(sid).await?;
+    let acc = match find(sid).await {
+        // Not found on the network yet: the song's own address is all it takes.
+        Err(_) if sid.starts_with("dlna-") => Account { id: sid.to_owned(), kind: Kind::Dlna, name: "The media server".into(), ..Default::default() },
+        a => a?,
+    };
     let up = upstream(&acc, id).await?;
     match proxy(&acc.name, up, headers).await {
         // Moved between home and away: from the address that answers now.
@@ -749,7 +763,7 @@ pub async fn media(sid: &str, id: &str, sig: &str, headers: &HeaderMap) -> Resul
             if plex::pick(&mut now).await.is_err() || now.url == acc.url {
                 return Err(e);
             }
-            let _ = save_account(now.clone()).await;
+            let _ = update_account(now.clone()).await;
             proxy(&now.name, upstream(&now, id).await?, headers).await
         }
         r => r,

@@ -35,6 +35,7 @@ pub fn parse_feed(xml: &str) -> Result<Feed, String> {
     if xml.contains("<!ENTITY") {
         return Err("it defines its own entities".into());
     }
+    let xml = &*crate::http::clean_xml(xml);
     let doc = roxmltree::Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).map_err(|e| e.to_string())?;
     let channel = doc.descendants().find(|n| n.tag_name().name() == "channel").ok_or("not an RSS feed")?;
     let text = |node: roxmltree::Node, name: &str| node.children().find(|c| c.tag_name().name() == name).and_then(|c| c.text()).unwrap_or("").trim().to_owned();
@@ -111,6 +112,9 @@ pub async fn search(q: &str) -> Result<Listing, ApiError> {
 }
 
 pub async fn action(action: &str, items: Vec<Item>) -> Result<String, ApiError> {
+    // One at a time: the second would write the list without the first.
+    static ONE: AsyncMutex<()> = AsyncMutex::const_new(());
+    let _one = ONE.lock().await;
     let mut subs = subscriptions().await;
     let n = items.len();
     match action {

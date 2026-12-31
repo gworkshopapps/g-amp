@@ -69,6 +69,66 @@ pub async fn text(res: reqwest::Response) -> anyhow::Result<String> {
     Ok(coding.unwrap_or(encoding_rs::UTF_8).decode(&bytes).0.into_owned())
 }
 
+/// For a person's own servers: what is sent there carries a sign-in, often
+/// in headers only that kind of server knows, which would go along wherever
+/// the answer points. So only to the same machine (DSM sends 5000 on to
+/// 5001), and never from https back to http.
+fn stays() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|a| {
+        let Some(from) = a.previous().last() else { return a.follow() };
+        let host = |u: &url::Url| u.host_str().unwrap_or_default().trim_start_matches("www.").to_ascii_lowercase();
+        let (to, https) = (a.url(), a.url().scheme() == "https");
+        let same = host(from) == host(to) && (https || from.scheme() == "http");
+        if !same {
+            let place = to[..url::Position::BeforePath].rsplit('@').next().unwrap_or_default().to_owned();
+            return a.error(format!("it sends Gamp on to another address ({place}). If that is yours, use it instead"));
+        }
+        if a.previous().len() > 10 { a.error("it sends Gamp on in a circle") } else { a.follow() }
+    })
+}
+
+/// The client for a person's own servers (see `stays`).
+pub fn own_client(insecure: bool) -> &'static reqwest::Client {
+    static C: OnceLock<[reqwest::Client; 2]> = OnceLock::new();
+    &C.get_or_init(|| [false, true].map(|any| builder().redirect(stays()).danger_accept_invalid_certs(any).build().expect("http client")))[insecure as usize]
+}
+
+/// Without the characters XML doesn't allow, plain or as a number: one of
+/// them in one title would refuse the whole list.
+pub(crate) fn clean_xml(xml: &str) -> std::borrow::Cow<'_, str> {
+    let good = |c: char| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{fffd}' | '\u{10000}'..);
+    let mut out = String::new();
+    let mut kept = 0; // up to here `xml` is in `out`
+    let mut drop = |from: usize, to: usize, out: &mut String| {
+        out.push_str(&xml[kept..from]);
+        kept = to;
+    };
+    let mut changed = false;
+    for (i, c) in xml.char_indices() {
+        let end = if !good(c) {
+            i + c.len_utf8()
+        } else if c == '&' && xml[i..].starts_with("&#") {
+            let Some(n) = xml.as_bytes()[i + 2..].iter().take(10).position(|b| *b == b';') else { continue };
+            let num = &xml[i + 2..i + 2 + n];
+            let code = num.strip_prefix('x').map_or_else(|| num.parse().ok(), |h| u32::from_str_radix(h, 16).ok());
+            if code.and_then(char::from_u32).is_none_or(good) {
+                continue;
+            }
+            i + 2 + n + 1
+        } else {
+            continue;
+        };
+        drop(i, end, &mut out);
+        changed = true;
+    }
+    if !changed {
+        return xml.into();
+    }
+    let len = xml.len();
+    drop(len, len, &mut out);
+    out.into()
+}
+
 pub fn client() -> &'static reqwest::Client {
     static C: OnceLock<reqwest::Client> = OnceLock::new();
     C.get_or_init(|| builder().build().expect("http client"))

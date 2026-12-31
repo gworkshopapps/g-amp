@@ -196,6 +196,9 @@ async fn post_config(Json(patch): Json<ConfigPatch>, dropbox_redirect: String) -
         Some(p) => Some((crate::soundcloud_web::user_id(p).await?, p.to_owned())),
         None => None,
     };
+    // One at a time from here: the second would write the settings without the first.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let one = ONE.lock().await;
     let mut c = store::config().await;
     let before = c.folders.clone();
     if let Some(folders) = patch.folders {
@@ -220,6 +223,7 @@ async fn post_config(Json(patch): Json<ConfigPatch>, dropbox_redirect: String) -
     }
     let changed = c.folders != before;
     store::save_config(c).await?;
+    drop(one);
     if changed {
         library::rescan().await;
     }
@@ -406,6 +410,21 @@ mod tests {
         std::fs::remove_dir_all(&here).unwrap();
         assert!(post(vec![here]).await.is_ok());
         assert!(post(vec![]).await.is_ok());
+    }
+
+    /// A folder added while another setting is saved.
+    #[tokio::test]
+    async fn two_settings_saved_at_once_are_both_kept() {
+        store::init(std::env::temp_dir().join(format!("gamp-core-links-{}", std::process::id())), None);
+        let folder = std::env::temp_dir().join(format!("gamp-rv2-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let f = post_config(Json(ConfigPatch { folders: Some(vec![folder.to_string_lossy().into()]), soundcloud_profile: None, dropbox_key: None }), String::new());
+        let k = post_config(Json(ConfigPatch { folders: None, soundcloud_profile: None, dropbox_key: Some("KEY".into()) }), String::new());
+        let (f, k) = tokio::join!(f, k);
+        assert!(f.is_ok() && k.is_ok());
+        let c = store::config().await;
+        let _ = store::save_config(Default::default()).await;
+        assert_eq!((c.folders, c.dropbox_key), (vec![folder], "KEY".to_owned()));
     }
 
     /// Other sites must not reach the server through your browser, under

@@ -187,14 +187,19 @@ async fn browse_page(acc: &Account, object: &str, start: usize) -> Result<(Strin
         return Err(bad_gateway(format!("{} answered {}", acc.name, res.status())));
     }
     let xml = crate::http::text(res).await.map_err(|e| bad_gateway(format!("{}: {e}", acc.name)))?;
+    let xml = crate::http::clean_xml(&xml);
     let doc = roxmltree::Document::parse(&xml).map_err(|e| bad_gateway(format!("{}: {e}", acc.name)))?;
     let field = |name: &str| doc.descendants().find(|n| n.tag_name().name() == name).and_then(|n| n.text()).unwrap_or("").to_owned();
     Ok((field("Result"), field("NumberReturned").parse().unwrap_or(0), field("TotalMatches").parse().unwrap_or(0)))
 }
 
 /// DIDL-Lite: the listing format inside a Browse answer.
-pub fn parse_didl(didl: &str) -> Vec<Item> {
-    let Ok(doc) = roxmltree::Document::parse(didl) else { return Vec::new() };
+pub fn parse_didl(didl: &str) -> Result<Vec<Item>, String> {
+    let didl = crate::http::clean_xml(didl);
+    if didl.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let doc = roxmltree::Document::parse(&didl).map_err(|e| e.to_string())?;
     let text = |node: roxmltree::Node, name: &str| node.children().find(|c| c.tag_name().name() == name).and_then(|c| c.text()).unwrap_or("").trim().to_owned();
     let mut out = Vec::new();
     for n in doc.root_element().children().filter(|n| n.is_element()) {
@@ -224,7 +229,7 @@ pub fn parse_didl(didl: &str) -> Vec<Item> {
             _ => {}
         }
     }
-    out
+    Ok(out)
 }
 
 pub async fn browse(acc: &Account, node: &str) -> Result<Listing, ApiError> {
@@ -233,7 +238,7 @@ pub async fn browse(acc: &Account, node: &str) -> Result<Listing, ApiError> {
     let mut start = 0;
     loop {
         let (didl, returned, total) = browse_page(acc, object, start).await?;
-        items.extend(parse_didl(&didl));
+        items.extend(parse_didl(&didl).map_err(|e| bad_gateway(format!("{}: unreadable list ({e})", acc.name)))?);
         start += returned;
         // (A total of 0 with something in it: the server doesn't know.)
         if returned == 0 || total > 0 && start >= total || start >= 10_000 {
@@ -261,7 +266,7 @@ mod tests {
 <res protocolInfo="http-get:*:audio/mpeg:*" duration="0:03:25.000">http://192.168.1.5:50002/m/1.mp3</res></item>
 <item id="v1"><dc:title>Clip</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:video/mp4:*">http://x/v.mp4</res></item>
 </DIDL-Lite>"#;
-        let items = parse_didl(didl);
+        let items = parse_didl(didl).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].id, "c:64$1");
         assert_eq!(items[0].count, Some(12));

@@ -107,7 +107,7 @@ async fn state() -> Arc<Mutex<State>> {
 }
 
 pub fn id_for(path: &Path) -> String {
-    let digest = Sha1::digest(path.to_string_lossy().as_bytes());
+    let digest = Sha1::digest(store::paths::text(path).as_bytes());
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
