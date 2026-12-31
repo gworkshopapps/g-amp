@@ -140,6 +140,7 @@ pub struct App {
     pub stats_id: String,
     pub stats_told: bool,
     pub stats_off: bool,
+    pub stats_words: bool,
     /// The language picked in Options › Language (none: the system's).
     pub lang: Option<String>,
     pub modifiers: ModifiersState,
@@ -322,6 +323,7 @@ impl App {
             stats_id: String::new(),
             stats_told: false,
             stats_off: false,
+            stats_words: false,
             modifiers: ModifiersState::empty(),
             keys: Default::default(),
             mcp_on: false,
@@ -1227,8 +1229,11 @@ impl App {
             return;
         }
         // On Linux the dialog is another program's: waiting for it here would freeze Gamp.
-        #[cfg(all(unix, not(target_os = "macos")))]
-        if let Some(proxy) = self.proxy.clone() {
+        // So would a question on Windows, and at the first start nobody could
+        // see it: Windows shows it once nothing is left to draw, and Gamp's
+        // windows can't draw while it waits here.
+        #[cfg(not(target_os = "macos"))]
+        if let Some(proxy) = self.proxy.clone().filter(|_| cfg!(not(windows)) || ask.is_question()) {
             let kind = std::mem::discriminant(&ask);
             if !self.asking.contains(&kind) {
                 self.asking.push(kind);
@@ -1319,6 +1324,7 @@ impl App {
             Ask::Stats => {
                 self.stats_told = true;
                 self.stats_off = !a.yes;
+                self.stats_words = true;
                 if a.yes {
                     self.reports_go();
                 }
@@ -2982,6 +2988,7 @@ impl App {
             "stats" => {
                 self.stats_off = !self.stats_off;
                 self.stats_told = true;
+                self.stats_words = true;
             }
             "forget" => self.ask(Ask::Forget),
             "donate:hide" => self.donate_hidden = true,
