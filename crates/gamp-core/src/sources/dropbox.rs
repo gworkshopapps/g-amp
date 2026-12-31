@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -17,7 +17,7 @@ const API: &str = "https://api.dropboxapi.com/2";
 struct Pending {
     verifier: String,
     redirect: String,
-    at: Instant,
+    at: SystemTime,
 }
 
 fn pending() -> &'static Mutex<HashMap<String, Pending>> {
@@ -26,13 +26,13 @@ fn pending() -> &'static Mutex<HashMap<String, Pending>> {
 }
 
 /// Short-lived access tokens and temporary file links, kept in memory.
-fn tokens() -> &'static AsyncMutex<HashMap<String, (String, Instant)>> {
-    static T: OnceLock<AsyncMutex<HashMap<String, (String, Instant)>>> = OnceLock::new();
+fn tokens() -> &'static AsyncMutex<HashMap<String, (String, SystemTime)>> {
+    static T: OnceLock<AsyncMutex<HashMap<String, (String, SystemTime)>>> = OnceLock::new();
     T.get_or_init(Default::default)
 }
 
-fn links() -> &'static Mutex<HashMap<String, (String, Instant)>> {
-    static L: OnceLock<Mutex<HashMap<String, (String, Instant)>>> = OnceLock::new();
+fn links() -> &'static Mutex<HashMap<String, (String, SystemTime)>> {
+    static L: OnceLock<Mutex<HashMap<String, (String, SystemTime)>>> = OnceLock::new();
     L.get_or_init(Default::default)
 }
 
@@ -55,7 +55,7 @@ pub async fn login_url(redirect: &str) -> Result<String, ApiError> {
     let verifier = random_hex(32);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let state = random_hex(8);
-    pending().lock().unwrap().insert(state.clone(), Pending { verifier, redirect: redirect.to_owned(), at: Instant::now() });
+    pending().lock().unwrap().insert(state.clone(), Pending { verifier, redirect: redirect.to_owned(), at: SystemTime::now() });
     let mut url = url::Url::parse("https://www.dropbox.com/oauth2/authorize").expect("static");
     url.query_pairs_mut()
         .append_pair("client_id", &key)
@@ -81,7 +81,7 @@ async fn token(params: &[(&str, &str)]) -> Result<Value, ApiError> {
 
 pub async fn finish_login(code: &str, state: &str) -> Result<(), ApiError> {
     let p = pending().lock().unwrap().remove(state);
-    let Some(p) = p.filter(|p| p.at.elapsed() < Duration::from_secs(900)) else {
+    let Some(p) = p.filter(|p| crate::http::fresh(&p.at, Duration::from_secs(900))) else {
         return Err(bad_gateway("This Dropbox sign-in expired. Try again."));
     };
     let key = app_key().await?;
@@ -102,32 +102,32 @@ pub async fn finish_login(code: &str, state: &str) -> Result<(), ApiError> {
     let id = existing.iter().find(|a| a.kind == Kind::Dropbox && a.user_id == account_id).map(|a| a.id.clone()).unwrap_or_else(|| format!("dropbox-{}", random_hex(4)));
     let name = Some(s(&me["name"]["display_name"])).filter(|n| !n.is_empty()).map(|n| format!("Dropbox ({n})")).unwrap_or_else(|| "Dropbox".into());
     let acc = Account { id: id.clone(), kind: Kind::Dropbox, name, username: s(&me["email"]), token: refresh, user_id: account_id, ..Default::default() };
-    tokens().lock().await.insert(id, (access, Instant::now() + Duration::from_secs(body["expires_in"].as_u64().unwrap_or(14400).saturating_sub(300))));
+    tokens().lock().await.insert(id, (access, SystemTime::now() + Duration::from_secs(body["expires_in"].as_u64().unwrap_or(14400).saturating_sub(300))));
     save_account(acc).await
 }
 
 async fn access(acc: &Account) -> Result<String, ApiError> {
     let mut all = tokens().lock().await;
     if let Some((t, until)) = all.get(&acc.id) {
-        if Instant::now() < *until {
+        if SystemTime::now() < *until {
             return Ok(t.clone());
         }
     }
     let key = app_key().await?;
     let body = token(&[("grant_type", "refresh_token"), ("refresh_token", &acc.token), ("client_id", &key)]).await?;
     let t = s(&body["access_token"]);
-    all.insert(acc.id.clone(), (t.clone(), Instant::now() + Duration::from_secs(body["expires_in"].as_u64().unwrap_or(14400).saturating_sub(300))));
+    all.insert(acc.id.clone(), (t.clone(), SystemTime::now() + Duration::from_secs(body["expires_in"].as_u64().unwrap_or(14400).saturating_sub(300))));
     Ok(t)
 }
 
 async fn rpc(acc: &Account, endpoint: &str, arg: Value) -> Result<Value, ApiError> {
-    let res = client()
-        .post(format!("{API}/{endpoint}"))
-        .bearer_auth(access(acc).await?)
-        .json(&arg)
-        .send()
-        .await
-        .map_err(|e| unreachable("Dropbox", e))?;
+    let ask = |access: String| client().post(format!("{API}/{endpoint}")).bearer_auth(access).json(&arg).send();
+    let mut res = ask(access(acc).await?).await.map_err(|e| unreachable("Dropbox", e))?;
+    if res.status() == StatusCode::UNAUTHORIZED {
+        // Over before its time: a new one, once.
+        tokens().lock().await.remove(&acc.id);
+        res = ask(access(acc).await?).await.map_err(|e| unreachable("Dropbox", e))?;
+    }
     let status = res.status();
     let body: Value = crate::http::json(res).await.unwrap_or_default();
     if status.is_success() {
@@ -180,13 +180,13 @@ pub async fn search(acc: &Account, q: &str) -> Result<Listing, ApiError> {
 
 pub async fn media(acc: &Account, path: &str) -> Result<Upstream, ApiError> {
     let key = format!("{}{path}", acc.id);
-    let cached = links().lock().unwrap().get(&key).filter(|(_, at)| at.elapsed() < Duration::from_secs(3 * 3600)).map(|(l, _)| l.clone());
+    let cached = links().lock().unwrap().get(&key).filter(|(_, at)| crate::http::fresh(at, Duration::from_secs(3 * 3600))).map(|(l, _)| l.clone());
     let link = match cached {
         Some(l) => l,
         None => {
             let r = rpc(acc, "files/get_temporary_link", json!({ "path": path })).await?;
             let l = s(&r["link"]);
-            links().lock().unwrap().insert(key, (l.clone(), Instant::now()));
+            links().lock().unwrap().insert(key, (l.clone(), SystemTime::now()));
             l
         }
     };
@@ -199,7 +199,7 @@ mod sign_in_tests {
     /// Two Dropbox accounts, a file of the same path in both.
     #[tokio::test]
     async fn each_dropbox_account_plays_its_own_file() {
-        links().lock().unwrap().insert("dropbox-first/music/a.mp3".into(), ("https://first-accounts-file".into(), Instant::now()));
+        links().lock().unwrap().insert("dropbox-first/music/a.mp3".into(), ("https://first-accounts-file".into(), SystemTime::now()));
         let second = Account { id: "dropbox-second".into(), ..Default::default() };
         // (Without the mix-up it would ask for a token: no key here, so an error.)
         store::init(std::env::temp_dir().join(format!("gamp-core-links-{}", std::process::id())), None);

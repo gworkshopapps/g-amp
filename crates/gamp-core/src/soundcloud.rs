@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -33,7 +33,7 @@ struct Plan {
     segments: Vec<Segment>,
     size: u64,
     mime: &'static str,
-    at: Instant,
+    at: SystemTime,
     heads: Heads,
 }
 
@@ -210,18 +210,18 @@ async fn build_plan(urn: &str) -> Result<Plan, ApiError> {
         segments.push(Segment { url, skip, start: offset, len, secs });
         offset += len;
     }
-    Ok(Plan { segments, size: offset, mime, at: Instant::now(), heads: Default::default() })
+    Ok(Plan { segments, size: offset, mime, at: SystemTime::now(), heads: Default::default() })
 }
 
 async fn plan(urn: &str, fresh: bool) -> Result<Plan, ApiError> {
     if !fresh {
-        if let Some(p) = plans().lock().await.get(urn).filter(|p| p.at.elapsed() < PLAN_TTL) {
+        if let Some(p) = plans().lock().await.get(urn).filter(|p| crate::http::fresh(&p.at, PLAN_TTL)) {
             return Ok(p.clone());
         }
     }
     let p = build_plan(urn).await?;
     let mut all = plans().lock().await;
-    all.retain(|_, p| p.at.elapsed() < PLAN_TTL);
+    all.retain(|_, p| crate::http::fresh(&p.at, PLAN_TTL));
     all.insert(urn.to_owned(), p.clone());
     Ok(p)
 }
@@ -350,17 +350,17 @@ mod tests {
         crate::store::init(dir.clone(), None);
         let items = crate::soundcloud_web::resolve("https://soundcloud.com/schirmchendrink/bluebird-migueliste").await.unwrap();
         let urn = items[0].id.clone();
-        let t = Instant::now();
+        let t = std::time::Instant::now();
         let first = build_plan(&urn).await.unwrap();
         let measured = t.elapsed();
-        let t = Instant::now();
+        let t = std::time::Instant::now();
         let second = build_plan(&urn).await.unwrap();
         let cached = t.elapsed();
         println!("{} segments: measured in {measured:.1?}, from disk in {cached:.1?}", first.segments.len());
         assert_eq!(first.size, second.size);
         assert!(cached < measured / 2);
         // A walk, as the decoder does to reach a far-off place: a piece's start.
-        let t = Instant::now();
+        let t = std::time::Instant::now();
         for seg in second.segments.iter().skip(1).take(100) {
             let mut h = HeaderMap::new();
             h.insert(header::RANGE, HeaderValue::from_str(&format!("bytes={}-", seg.start)).unwrap());
@@ -391,7 +391,7 @@ mod tests {
         let segs = segment_list("https://cdn/x/p.m3u8", list);
         assert_eq!(segs.iter().map(|s| s.1).collect::<Vec<_>>(), [0.0, 10.0, 10.0, 5.5]);
         let seg = |i: usize, (url, secs): (&str, f64)| Segment { url: url.into(), skip: 0, start: i as u64 * 100, len: 100, secs };
-        let plan = Plan { segments: segs.iter().enumerate().map(|(i, s)| seg(i, (&s.0, s.1))).collect(), size: 400, mime: "audio/mp4", at: Instant::now(), heads: Default::default() };
+        let plan = Plan { segments: segs.iter().enumerate().map(|(i, s)| seg(i, (&s.0, s.1))).collect(), size: 400, mime: "audio/mp4", at: SystemTime::now(), heads: Default::default() };
         let (sub, begins) = plan.from(12.0);
         assert_eq!(begins, 10.0);
         assert_eq!(sub.segments.iter().map(|s| s.url.rsplit('/').next().unwrap()).collect::<Vec<_>>(), ["init.mp4", "b.m4s", "c.m4s"]);

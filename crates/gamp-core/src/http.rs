@@ -141,6 +141,12 @@ pub fn insecure_client() -> &'static reqwest::Client {
     C.get_or_init(|| builder().danger_accept_invalid_certs(true).build().expect("http client"))
 }
 
+/// Whether something from then still holds. By the calendar: `Instant` stands
+/// still while a laptop sleeps, and a sign-in or a link doesn't.
+pub(crate) fn fresh(at: &std::time::SystemTime, keeps: std::time::Duration) -> bool {
+    at.elapsed().is_ok_and(|e| e < keeps)
+}
+
 /// For Gamp's own server: a proxy for the web doesn't stand before it.
 pub fn local_client() -> &'static reqwest::Client {
     static C: OnceLock<reqwest::Client> = OnceLock::new();

@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 
@@ -35,7 +35,7 @@ struct Session {
     base: String,
     sid: String,
     apis: HashMap<String, Api>,
-    at: Instant,
+    at: SystemTime,
 }
 
 fn sessions() -> &'static AsyncMutex<HashMap<String, Session>> {
@@ -136,7 +136,7 @@ async fn login(acc: &Account, otp: &str) -> Result<(Session, String), ApiError> 
     }
     let sid = s(&body["data"]["sid"]);
     let did = s(&body["data"]["did"]);
-    Ok((Session { base, sid, apis, at: Instant::now() }, did))
+    Ok((Session { base, sid, apis, at: SystemTime::now() }, did))
 }
 
 /// A QuickConnect ID's addresses: at home first, then from away. Only those
@@ -478,11 +478,11 @@ pub(super) async fn sign_in_again(acc: &Account) -> Result<(), ApiError> {
 
 pub async fn media(acc: &Account, id: &str) -> Result<Upstream, ApiError> {
     // The stream URL carries the session; check it is still good first.
-    let stale = sessions().lock().await.get(&acc.id).is_none_or(|s| s.at.elapsed() > Duration::from_secs(600));
+    let stale = sessions().lock().await.get(&acc.id).is_none_or(|s| !crate::http::fresh(&s.at, Duration::from_secs(600)));
     if stale {
         call(acc, "SYNO.AudioStation.Playlist", "list", &[("library", "all"), ("limit", "1")]).await?;
         if let Some(s) = sessions().lock().await.get_mut(&acc.id) {
-            s.at = Instant::now();
+            s.at = SystemTime::now();
         }
     }
     let sess = session(acc, false).await?;
@@ -618,7 +618,7 @@ mod tests {
         let acc = Account { id: "synology-moved".into(), name: "nas".into(), alt_urls: vec![base.clone()], ..account(base.clone()) };
         assert_eq!(maybe_quickconnect(&acc), None);
         let apis = HashMap::from([("SYNO.AudioStation.Song".to_owned(), Api { path: "song.cgi".into(), version: 3 })]);
-        sessions().lock().await.insert(acc.id.clone(), Session { base, sid: "S1".into(), apis, at: Instant::now() });
+        sessions().lock().await.insert(acc.id.clone(), Session { base, sid: "S1".into(), apis, at: SystemTime::now() });
         let said = browse(&acc, "songs").await.err().unwrap().1;
         assert!(said.contains("isn't on this network"), "{said}");
         assert_eq!(maybe_quickconnect(&acc).as_deref(), Some("gamp-test-no-such-nas"));
