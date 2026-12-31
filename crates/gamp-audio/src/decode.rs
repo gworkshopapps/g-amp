@@ -191,7 +191,7 @@ fn xing(file: &mut std::fs::File) -> Option<(u64, bool)> {
 /// An MP3's length in seconds, counted frame by frame without decoding.
 /// ponytail: a second at most (a slow network drive), then what it says is taken.
 fn counted(path: &std::path::Path) -> Option<f64> {
-    let source = PastTag::wrap(Box::new(std::fs::File::open(path).ok()?));
+    let source = PastTag::wrap(Box::new(std::fs::File::open(path).ok()?), Some("mp3"));
     let Source::Media(mut m) = Source::open(Input::stream(source, Some("mp3".into()))).ok()? else { return None };
     // (To where the last one ends: they are all as long.)
     let (since, mut last, mut end) = (std::time::Instant::now(), 0, 0);
@@ -248,10 +248,15 @@ struct PastTag {
 }
 
 impl PastTag {
-    fn wrap(mut inner: Box<dyn MediaSource>) -> Box<dyn MediaSource> {
+    fn wrap(mut inner: Box<dyn MediaSource>, ext: Option<&str>) -> Box<dyn MediaSource> {
+        // (Only there: behind an MP3's big cover it would be another request to the server.)
+        let mp4 = ext.is_some_and(|e| matches!(e, "m4a" | "m4b" | "mp4" | "m4p" | "alac"));
         let mut h = [0u8; 16];
         let base = match std::io::Read::read_exact(&mut inner, &mut h) {
             Ok(()) => refused_id3(&h).or_else(|| {
+                if !mp4 {
+                    return None;
+                }
                 // An MP4 behind a tag: symphonia counts its places from the start of the file.
                 let end = id3_len(&h)?;
                 let mut next = [0u8; 8];
@@ -303,7 +308,14 @@ fn last_page(path: &std::path::Path, rate: u32) -> Option<f64> {
     let mut end = Vec::new();
     f.seek(SeekFrom::Start(from)).ok()?;
     f.take(256 << 10).read_to_end(&mut end).ok()?;
-    let samples = end.windows(14).rev().filter(|w| w.starts_with(b"OggS\0")).map(|w| i64::from_le_bytes(w[6..14].try_into().unwrap())).find(|n| *n > 0)?;
+    let count = |w: &[u8]| w.starts_with(b"OggS\0").then(|| i64::from_le_bytes(w[6..14].try_into().unwrap())).filter(|n| *n > 0);
+    let samples = end.windows(14).rev().find_map(count)?;
+    // Recorded from the middle of a programme, its clock doesn't begin at 0, and moving goes by that clock.
+    let mut begin = Vec::new();
+    std::fs::File::open(path).ok()?.take(256 << 10).read_to_end(&mut begin).ok()?;
+    if begin.windows(14).find_map(count)? as f64 / f64::from(rate.max(1)) > 10.0 {
+        return None;
+    }
     Some(samples as f64 / f64::from(rate.max(1))).filter(|d| *d < 1e6)
 }
 
@@ -367,7 +379,7 @@ impl Source {
                         std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(start + 4))?;
                         Box::new(PastTag { inner: file, base: start + 4 })
                     }
-                    None => PastTag::wrap(file),
+                    None => PastTag::wrap(file, ext.as_deref()),
                 };
                 let gain = m.gain;
                 let Ok(Source::Media(mut m)) = Source::open(media(file, Some(real), true)) else { return Ok(plain) };
@@ -381,7 +393,7 @@ impl Source {
             })),
             Input::Media { source, ext, duration: told, fragmented, start, reopen } => {
                 let seekable = source.is_seekable();
-                let source = if seekable && !fragmented { PastTag::wrap(source) } else { source };
+                let source = if seekable && !fragmented { PastTag::wrap(source, ext.as_deref()) } else { source };
                 let bytes = source.byte_len();
                 let opening = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(fragmented));
                 let source: Box<dyn MediaSource> = if fragmented { Box::new(Opening { inner: source, opening: opening.clone() }) } else { source };
@@ -594,7 +606,7 @@ impl Source {
                 // a picture between frames), which playing passes over. It has read past
                 // it, so asking again goes on from there.
                 // ponytail: 10,000 such places in one seek, then it's an error as before.
-                let mpeg = m.is_mpeg();
+                let mpeg = m.is_mpeg() || m.reader().format_info().short_name == "aac";
                 for _ in 0..10_000 {
                     if !mpeg || !matches!(to, Err(SymError::DecodeError(_) | SymError::Unsupported(_))) {
                         break;

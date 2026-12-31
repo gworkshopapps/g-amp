@@ -31,11 +31,12 @@ pub struct Feed {
 }
 
 pub fn parse_feed(xml: &str) -> Result<Feed, String> {
+    // (First of all: what it takes out could hide a word from the check below.)
+    let xml = &*crate::http::clean_xml(xml);
     // Words of its own, repeated a million times, would fill the memory. No podcast needs them.
     if xml.contains("<!ENTITY") {
         return Err("it defines its own entities".into());
     }
-    let xml = &*crate::http::clean_xml(xml);
     let doc = roxmltree::Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).map_err(|e| e.to_string())?;
     let channel = doc.descendants().find(|n| n.tag_name().name() == "channel").ok_or("not an RSS feed")?;
     let text = |node: roxmltree::Node, name: &str| node.children().find(|c| c.tag_name().name() == name).and_then(|c| c.text()).unwrap_or("").trim().to_owned();

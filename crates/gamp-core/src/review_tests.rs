@@ -8,14 +8,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::sources::*;
 use crate::{store, vault};
 
-type Seen = Arc<Mutex<Vec<String>>>;
+pub(crate) type Seen = Arc<Mutex<Vec<String>>>;
 
-fn init() {
+pub(crate) fn init() {
     store::init(std::env::temp_dir().join(format!("gamp-core-links-{}", std::process::id())), None);
 }
 
 /// A server that answers after `wait`; what it was asked is kept.
-async fn server(wait: Duration, answer: impl Fn(&str) -> String + Send + Sync + 'static) -> (String, Seen) {
+pub(crate) async fn server(wait: Duration, answer: impl Fn(&str) -> String + Send + Sync + 'static) -> (String, Seen) {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let seen: Seen = Default::default();
@@ -44,11 +44,11 @@ async fn server(wait: Duration, answer: impl Fn(&str) -> String + Send + Sync + 
     (url, seen)
 }
 
-fn ok(body: &str) -> String {
+pub(crate) fn ok(body: &str) -> String {
     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
 }
 
-fn on(code: u16, url: &str) -> String {
+pub(crate) fn on(code: u16, url: &str) -> String {
     format!("HTTP/1.1 {code} Moved\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 }
 

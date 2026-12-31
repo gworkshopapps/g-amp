@@ -139,7 +139,8 @@ async fn discover() -> Vec<Account> {
 }
 
 pub fn parse_description(xml: &str, location: &str) -> Option<(String, String, String)> {
-    let doc = roxmltree::Document::parse(xml).ok()?;
+    let xml = crate::http::clean_xml(xml);
+    let doc = roxmltree::Document::parse(&xml).ok()?;
     let text = |node: roxmltree::Node, name: &str| node.children().find(|c| c.tag_name().name() == name).and_then(|c| c.text()).map(|t| t.trim().to_owned());
     let root = doc.root_element();
     let base = text(root, "URLBase").unwrap_or_else(|| location.to_owned());
@@ -238,7 +239,12 @@ pub async fn browse(acc: &Account, node: &str) -> Result<Listing, ApiError> {
     let mut start = 0;
     loop {
         let (didl, returned, total) = browse_page(acc, object, start).await?;
-        items.extend(parse_didl(&didl).map_err(|e| bad_gateway(format!("{}: unreadable list ({e})", acc.name)))?);
+        match parse_didl(&didl) {
+            Ok(more) => items.extend(more),
+            Err(e) if items.is_empty() => return Err(bad_gateway(format!("{}: unreadable list ({e})", acc.name))),
+            // What came before it is shown all the same.
+            Err(e) => log::warn!("a page of the list from {start} on is unreadable: {e}"),
+        }
         start += returned;
         // (A total of 0 with something in it: the server doesn't know.)
         if returned == 0 || total > 0 && start >= total || start >= 10_000 {

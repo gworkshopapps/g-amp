@@ -407,6 +407,17 @@ pub async fn update_account(acc: Account) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Another of its addresses answered: that much is kept, and nothing else. It
+/// may have been signed in anew since this list began to load.
+pub async fn moved_account(acc: &Account) -> Result<(), ApiError> {
+    let _g = accounts_lock().lock().await;
+    let mut all = accounts().await;
+    let Some(a) = all.iter_mut().find(|a| a.id == acc.id) else { return Ok(()) };
+    (a.url, a.alt_urls, a.insecure) = (acc.url.clone(), acc.alt_urls.clone(), acc.insecure);
+    store::write_json(ACCOUNTS, &all, true).await?;
+    Ok(())
+}
+
 pub async fn remove_account(id: &str) -> Result<(), ApiError> {
     let _g = accounts_lock().lock().await;
     let mut all = accounts().await;
@@ -763,7 +774,7 @@ pub async fn media(sid: &str, id: &str, sig: &str, headers: &HeaderMap) -> Resul
             if plex::pick(&mut now).await.is_err() || now.url == acc.url {
                 return Err(e);
             }
-            let _ = update_account(now.clone()).await;
+            let _ = moved_account(&now).await;
             proxy(&now.name, upstream(&now, id).await?, headers).await
         }
         r => r,

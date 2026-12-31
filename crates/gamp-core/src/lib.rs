@@ -99,6 +99,9 @@ pub fn adopt_old_data(data: &std::path::Path) {
             let target = to.join(e.file_name());
             let done = if dir { copy(&e.path(), &target) } else { std::fs::copy(e.path(), &target).map(drop) };
             if let Err(why) = done {
+                if why.kind() == std::io::ErrorKind::StorageFull {
+                    return Err(why); // no room now: all of it another time, not a part for good
+                }
                 log::warn!("couldn't bring over {}: {why}", e.file_name().to_string_lossy());
                 if !dir {
                     let _ = std::fs::remove_file(&target); // half of it is worse than none
@@ -112,6 +115,7 @@ pub fn adopt_old_data(data: &std::path::Path) {
     let _ = std::fs::remove_dir_all(&new);
     if let Err(e) = copy(&old, &new).and_then(|_| std::fs::rename(&new, data)) {
         log::warn!("couldn't bring over the old settings: {e}");
+        let _ = std::fs::remove_dir_all(&new);
     }
 }
 
@@ -126,3 +130,5 @@ pub fn forget_old_data(data: &std::path::Path) {
 mod net_tests;
 #[cfg(test)]
 mod review_tests;
+#[cfg(test)]
+mod fix_tests;

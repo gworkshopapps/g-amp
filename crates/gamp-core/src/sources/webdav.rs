@@ -17,7 +17,10 @@ fn basic(acc: &Account) -> Option<String> {
         // Typed into the address: http://ann:secret@nas/dav.
         let u = url::Url::parse(&acc.url).ok()?;
         let plain = |s: &str| urlencoding::decode(s).map_or_else(|_| s.to_owned(), |c| c.into_owned());
-        (name, password) = (plain(u.username()), plain(u.password().unwrap_or_default()));
+        name = plain(u.username());
+        if let Some(p) = u.password().filter(|_| password.is_empty()) {
+            password = plain(p);
+        }
     }
     (!name.is_empty()).then(|| format!("Basic {}", STANDARD.encode(format!("{name}:{password}"))))
 }

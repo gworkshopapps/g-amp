@@ -264,10 +264,13 @@ fn no_way(acc: &Account) -> ApiError {
     bad_gateway(format!("QuickConnect gives no safe address for {}. Type the NAS's own address, like https://you.synology.me:5001", acc.name))
 }
 
+async fn ping(acc: &Account, url: &str) -> reqwest::Result<reqwest::Response> {
+    acc.http().get(format!("{url}/webapi/query.cgi")).query(&[("api", "SYNO.API.Info"), ("version", "1"), ("method", "query")]).timeout(Duration::from_secs(4)).send().await
+}
+
 /// Whether DSM answers at `url` (within 4 s).
 async fn answers(acc: &Account, url: &str) -> bool {
-    let ping = acc.http().get(format!("{url}/webapi/query.cgi")).query(&[("api", "SYNO.API.Info"), ("version", "1"), ("method", "query")]).timeout(Duration::from_secs(4));
-    match ping.send().await {
+    match ping(acc, url).await {
         Ok(r) => r.json::<Value>().await.is_ok_and(|v| v["success"] == true),
         Err(_) => false,
     }
@@ -282,10 +285,19 @@ async fn pick(acc: &mut Account) -> Result<(), ApiError> {
             acc.url = url;
             Ok(())
         }
-        None => Err(match bare_name(acc.alt_urls.first().unwrap_or(&acc.url)) {
+        // It sends on to another name, where the sign-in doesn't follow: say to which.
+        None if acc.alt_urls.len() == 1 => match ping(acc, &acc.alt_urls[0]).await {
+            Err(e) if e.is_redirect() => Err(unreachable(&acc.name, e)),
+            _ => Err(silent(acc)),
+        },
+        None => Err(silent(acc)),
+    }
+}
+
+fn silent(acc: &Account) -> ApiError {
+    match bare_name(acc.alt_urls.first().unwrap_or(&acc.url)) {
             Some(name) => bad_gateway(format!("\u{201c}{name}\u{201d} isn't on this network. If it's your QuickConnect ID, type {name}.quickconnect.to")),
             None => bad_gateway(format!("Can't reach {} at {}", acc.name, acc.alt_urls.iter().map(|u| shown(u)).collect::<Vec<_>>().join(", "))),
-        }),
     }
 }
 
@@ -331,7 +343,7 @@ async fn session(kept: &Account, fresh: bool) -> Result<Session, ApiError> {
             let mut fresh = acc.clone();
             pick(&mut fresh).await.map_err(|_| e)?;
             let r = login(&fresh, "").await?;
-            let _ = update_account(fresh).await;
+            let _ = moved_account(&fresh).await;
             r
         }
         Err(e) => {
@@ -344,7 +356,7 @@ async fn session(kept: &Account, fresh: bool) -> Result<Session, ApiError> {
     lost().lock().unwrap().remove(&acc.id);
     // Found at home: nothing left to ask, and the addresses it isn't to go to are gone.
     if acc.alt_urls != kept.alt_urls && !kept.alt_urls.is_empty() {
-        let _ = update_account(acc.clone()).await;
+        let _ = moved_account(acc).await;
     }
     sessions().lock().await.insert(acc.id.clone(), s.clone());
     Ok(s)
