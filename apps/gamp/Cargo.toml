@@ -104,4 +104,4 @@ template = "packaging/nsis/installer.nsi"
 objc2 = "0.6"
 dispatch2 = "0.3"
 objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
-objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSResponder", "NSScreen"] }
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSView", "NSWindow", "NSResponder", "NSScreen"] }

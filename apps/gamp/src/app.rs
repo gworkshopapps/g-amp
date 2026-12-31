@@ -3492,6 +3492,10 @@ impl App {
                 crate::win::order_front(w, self.on_top);
             }
         }
+        #[cfg(windows)]
+        if !self.asking.is_empty() {
+            crate::dialog::question_front(self.on_top);
+        }
     }
 
     pub fn dropped(&mut self, k: Kind, path: PathBuf) {

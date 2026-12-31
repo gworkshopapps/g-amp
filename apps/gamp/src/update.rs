@@ -244,6 +244,7 @@ if cp -R "$GAMP_FILE" "$GAMP_APP.new" && mv "$GAMP_APP" "$GAMP_APP.old"; then
   if mv "$GAMP_APP.new" "$GAMP_APP"; then rm -rf "$GAMP_APP.old" "$GAMP_FILE"; else mv "$GAMP_APP.old" "$GAMP_APP"; fi
 fi
 rm -rf "$GAMP_APP.new"
+rmdir "$(dirname "$GAMP_FILE")"
 open "$GAMP_APP""#;
 
 /// What macOS must find in a new Gamp.app: our bundle id, signed with our
@@ -257,6 +258,24 @@ fn signed_by_us(app: &Path) -> bool {
         && std::process::Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict", "-R", OURS]).arg(app).output().is_ok_and(|o| o.status.success())
 }
 
+/// Windows' word on an installer: signed, unchanged since, trusted, and by us.
+const WINDOWS_SIGNED: &str = "$s = Get-AuthenticodeSignature -LiteralPath $env:GAMP_FILE; if ($s.Status -eq 'Valid' -and $s.SignerCertificate.GetNameInfo('SimpleName', $false) -ceq 'Fill in the Blank, LLC') { exit 0 }; exit 1";
+
+fn installer_signed_by_us(file: &Path) -> bool {
+    windows_shell(WINDOWS_SIGNED).env("GAMP_FILE", file).status().is_ok_and(|s| s.success())
+}
+
+/// PowerShell without a window. (Another PowerShell that started Gamp hands
+/// on its own modules' folders, which this one can't load.)
+fn windows_shell(script: &str) -> std::process::Command {
+    let mut c = std::process::Command::new("powershell");
+    c.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script]).env_remove("PSModulePath");
+    // No console window, which "Hidden" alone still flashes up.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    c
+}
+
 /// Copies the app out of a downloaded disk image, next to it, and checks
 /// that copy: it is the one that gets installed.
 fn unpack(dmg: &Path) -> Result<PathBuf, Msg> {
@@ -267,7 +286,8 @@ fn unpack(dmg: &Path) -> Result<PathBuf, Msg> {
         return Err(Msg::Failed("the disk image doesn't open".into()));
     }
     let copied = ok(Command::new("/usr/bin/ditto").arg(mount.join("Gamp.app")).arg(&app));
-    ok(Command::new("/usr/bin/hdiutil").args(["detach", "-quiet"]).arg(&mount));
+    // Forced (it is read-only and ours): macOS may refuse while a simulator shuts down.
+    ok(Command::new("/usr/bin/hdiutil").args(["detach", "-force", "-quiet"]).arg(&mount));
     if !copied {
         return Err(Msg::Failed("the disk image has no Gamp in it".into()));
     }
@@ -284,6 +304,7 @@ const WINDOWS: &str = "$p = Get-Process -Id $env:GAMP_PID -ErrorAction SilentlyC
 const APPIMAGE: &str = r#"while kill -0 "$GAMP_PID" 2>/dev/null; do sleep 0.3; done
 # Beside the old one first (often another drive), so a full one leaves Gamp as it was.
 if chmod +x "$GAMP_FILE" && cp "$GAMP_FILE" "$GAMP_APP.new" && mv -f "$GAMP_APP.new" "$GAMP_APP"; then rm -f "$GAMP_FILE"; else rm -f "$GAMP_APP.new"; fi
+rmdir "$(dirname "$GAMP_FILE")"
 "$GAMP_APP" &"#;
 
 fn finish(mut shell: std::process::Command, file: &Path, app: &Path) -> std::io::Result<std::process::Child> {
@@ -470,6 +491,10 @@ impl App {
                 })
             });
             let got = got.map_err(Msg::Failed).and_then(|file| {
+                if cfg!(windows) && !installer_signed_by_us(&file) {
+                    let _ = file.parent().map(std::fs::remove_dir_all);
+                    return Err(Msg::Refused);
+                }
                 if !cfg!(target_os = "macos") {
                     return Ok(file);
                 }
@@ -493,12 +518,7 @@ impl App {
                 Some(app) => finish(sh(MAC), file, &app).map(|_| ()).map_err(|e| e.to_string()),
             }
         } else if cfg!(windows) {
-            let mut shell = std::process::Command::new("powershell");
-            shell.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", WINDOWS]);
-            // No console window, which "Hidden" alone still flashes up.
-            #[cfg(windows)]
-            std::os::windows::process::CommandExt::creation_flags(&mut shell, 0x0800_0000);
-            std::env::current_exe().and_then(|exe| finish(shell, file, &exe)).map(|_| ()).map_err(|e| e.to_string())
+            std::env::current_exe().and_then(|exe| finish(windows_shell(WINDOWS), file, &exe)).map(|_| ()).map_err(|e| e.to_string())
         } else if let Some(image) = this_appimage().filter(|_| file.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage"))) {
             finish(sh(APPIMAGE), file, Path::new(&image)).map(|_| ()).map_err(|e| e.to_string())
         } else {
@@ -789,6 +809,41 @@ mod tests {
 
     /// GAMP_TEST_DMG=<file> GAMP_TEST_EXPECT=ok|refused, with --ignored.
     #[cfg(target_os = "macos")]
+    /// GAMP_TEST_EXE=<installer> GAMP_TEST_EXPECT=true|false, on Windows.
+    #[test]
+    #[ignore]
+    fn an_installer_by_hand() {
+        let got = installer_signed_by_us(Path::new(&std::env::var("GAMP_TEST_EXE").unwrap()));
+        assert_eq!(got.to_string(), std::env::var("GAMP_TEST_EXPECT").unwrap());
+    }
+
+    /// An installer nobody signed is never run, whatever its checksum says.
+    #[cfg(windows)]
+    #[test]
+    fn an_unsigned_installer_is_refused() {
+        let dir = private_dir().unwrap();
+        let file = dir.join("it's 100% $new.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &file).unwrap();
+        assert!(!installer_signed_by_us(&file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Done or not, the update leaves no folder in the temporary one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_finished_update_leaves_no_folder() {
+        let (dir, place) = (private_dir().unwrap(), std::env::temp_dir().join(format!("gamp-place-{}", std::process::id())));
+        let (new, app) = (dir.join("new.app"), place.join("Gamp.app"));
+        for d in [&new, &app] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(new.join("a"), "new").unwrap();
+        let done = finish(sh(&MAC.replace("kill -0", "false").replace("open ", "true ")), &new, &app).unwrap().wait().unwrap();
+        let (there, left) = (app.join("a").exists(), dir.exists());
+        let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_dir_all(&place));
+        assert!(done.success() && there && !left, "installed {there}, folder left {left}");
+    }
+
     #[test]
     #[ignore]
     fn a_disk_image_by_hand() {

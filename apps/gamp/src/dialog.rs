@@ -47,6 +47,60 @@ pub struct Answer {
     pub yes: bool,
 }
 
+/// Two buttons with their own words. Closed any other way, it's a no.
+#[cfg(not(target_os = "macos"))]
+fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> bool {
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+    let level = if warning { MessageLevel::Warning } else { MessageLevel::Info };
+    let answer = MessageDialog::new().set_level(level).set_title(title).set_description(text).set_buttons(MessageButtons::OkCancelCustom(yes.into(), no.into())).show();
+    matches!(answer, MessageDialogResult::Ok | MessageDialogResult::Yes) || answer == MessageDialogResult::Custom(yes.into())
+}
+
+/// The same as a window of Gamp's own: rfd lets the system show it, where it
+/// stays open when Gamp closes, and holds up everything in Gamp meanwhile.
+#[cfg(target_os = "macos")]
+fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> bool {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle};
+    use objc2_foundation::NSString;
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(if warning { NSAlertStyle::Warning } else { NSAlertStyle::Informational });
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(text));
+    alert.addButtonWithTitle(&NSString::from_str(yes));
+    // Escape says no, whatever the button is called.
+    alert.addButtonWithTitle(&NSString::from_str(no)).setKeyEquivalent(&NSString::from_str("\u{1b}"));
+    alert.runModal() == NSAlertFirstButtonReturn
+}
+
+/// Windows: the open question comes to the front of Gamp's own windows, which
+/// a click brings forward together (and which may be always on top).
+#[cfg(windows)]
+pub fn question_front(on_top: bool) {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowExW(parent: *mut c_void, after: *mut c_void, class: *const u16, title: *const u16) -> *mut c_void;
+        fn GetWindowThreadProcessId(window: *mut c_void, process: *mut u32) -> u32;
+        fn SetWindowPos(window: *mut c_void, after: *mut c_void, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+    }
+    const NOSIZE_NOMOVE_NOACTIVATE: u32 = 0x1 | 0x2 | 0x10;
+    let class: Vec<u16> = "#32770\0".encode_utf16().collect(); // every dialog's
+    let mut w = std::ptr::null_mut();
+    loop {
+        w = unsafe { FindWindowExW(std::ptr::null_mut(), w, class.as_ptr(), std::ptr::null()) };
+        if w.is_null() {
+            return;
+        }
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(w, &mut process) };
+        if process == std::process::id() {
+            let after = if on_top { -1isize } else { 0 } as *mut c_void; // HWND_TOPMOST, HWND_TOP
+            unsafe { SetWindowPos(w, after, 0, 0, 0, 0, NOSIZE_NOMOVE_NOACTIVATE) };
+        }
+    }
+}
+
 /// Shows the dialog and waits for it. `data`: Gamp's folder, where saved
 /// playlists and presets go.
 pub fn run(ask: Ask, data: &Path) -> Answer {
@@ -73,23 +127,16 @@ pub fn run(ask: Ask, data: &Path) -> Answer {
         Ask::SavePlaylist => save(t("Save playlist"), "playlists", t("M3U playlist"), "m3u8", &format!("{}.m3u8", t("My playlist"))),
         Ask::SavePreset => save(t("Save equalizer preset"), "presets", t("Winamp EQ preset"), "eqf", &format!("{}.eqf", t("My preset"))),
         Ask::Update(text) => {
-            let answer = rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Info)
-                .set_title(t("A new Gamp is out"))
-                .set_description(text)
-                .set_buttons(rfd::MessageButtons::OkCancelCustom(t("Update now").into(), t("Later").into()))
-                .show();
-            yes = matches!(answer, rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes) || answer == rfd::MessageDialogResult::Custom(t("Update now").into());
+            yes = question(false, t("A new Gamp is out"), text, t("Update now"), t("Later"));
             Vec::new()
         }
         Ask::Stats | Ask::Forget => {
-            let (level, title, text, ok, no) = if matches!(ask, Ask::Stats) {
-                (rfd::MessageLevel::Info, t("Usage and problem reports"), format!("{}\n\n{}", t("To make Gamp better, it counts each time it opens (with its version, your system and language) and sends a short report when something goes wrong: the error message, Gamp's version and your system. Never your music, file names, accounts or addresses, and nothing that says who sent it. Problem reports are kept for 30 days."), t("Options › Help improve Gamp: send usage and problem reports turns this off, and Options › Delete my data… erases what Gamp keeps on this computer.")), t("Got it"), t("Turn off"))
+            let (warning, title, text, ok, no) = if matches!(ask, Ask::Stats) {
+                (false, t("Usage and problem reports"), format!("{}\n\n{}", t("To make Gamp better, it counts each time it opens (with its version, your system and language) and sends a short report when something goes wrong: the error message, Gamp's version and your system. Never your music, file names, accounts or addresses, and nothing that says who sent it. Problem reports are kept for 30 days."), t("Options › Help improve Gamp: send usage and problem reports turns this off, and Options › Delete my data… erases what Gamp keeps on this computer.")), t("Got it"), t("Turn off"))
             } else {
-                (rfd::MessageLevel::Warning, t("Delete my data"), t("Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.").to_string(), t("Delete"), t("Cancel"))
+                (true, t("Delete my data"), t("Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.").to_string(), t("Delete"), t("Cancel"))
             };
-            let answer = rfd::MessageDialog::new().set_level(level).set_title(title).set_description(&text).set_buttons(rfd::MessageButtons::OkCancelCustom(ok.into(), no.into())).show();
-            yes = matches!(answer, rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes) || answer == rfd::MessageDialogResult::Custom(ok.into());
+            yes = question(warning, title, &text, ok, no);
             Vec::new()
         }
     };
