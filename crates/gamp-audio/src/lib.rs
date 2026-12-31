@@ -158,6 +158,7 @@ impl Player {
             fade: None,
             reading: false,
             given_up: false,
+            waiting: false,
             until: None,
             written: 0,
             state: State::Stopped,
@@ -416,6 +417,8 @@ struct Worker {
     /// The queued track, being opened ahead of time (network tracks take a
     /// moment to connect: opened at the very end, the change would skip).
     opening: Option<(u64, Receiver<anyhow::Result<Source>>)>,
+    /// The track before is decoded to its end, and that one isn't open yet.
+    waiting: bool,
     resampler: Option<(u32, Resampler)>,
     /// Playback speed, after resampling (pitch kept).
     stretch: Stretch,
@@ -468,6 +471,10 @@ impl Worker {
             self.announce();
             if self.current.is_none() {
                 self.shared.refilling.store(false, Ordering::Release);
+            }
+            if self.waiting && self.opening.as_ref().is_none_or(|(_, rx)| !rx.is_empty()) {
+                self.follow();
+                continue;
             }
             if self.state != State::Playing || self.current.is_none() {
                 // (The last track's end may still wait for room.)
@@ -682,7 +689,8 @@ impl Worker {
     fn fading_out(&self) -> bool {
         let x = self.crossfade_secs();
         let Some((id, source)) = &self.current else { return false };
-        if x <= 0.0 || (self.queued.is_none() && self.opening.is_none()) || !source.info().seekable {
+        // (Only for one that is open: a slow one must not hold back this one's end.)
+        if x <= 0.0 || self.opening.as_ref().is_none_or(|(_, rx)| rx.is_empty()) || !source.info().seekable {
             return false;
         }
         let Some(duration) = source.info().duration.filter(|d| *d >= 3.0 * x) else { return false };
@@ -778,7 +786,8 @@ impl Worker {
         let Some((id, input)) = self.queued.take() else { return };
         let (tx, rx) = crossbeam_channel::bounded(1);
         let _ = std::thread::Builder::new().name("gamp-open-next".into()).spawn(move || {
-            let _ = tx.send(Source::open(input));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Source::open(input)));
+            let _ = tx.send(r.unwrap_or_else(|_| Err(anyhow::anyhow!("couldn't be opened"))));
         });
         self.opening = Some((id, rx));
     }
@@ -794,7 +803,7 @@ impl Worker {
     fn opened(&mut self, id: u64, source: anyhow::Result<Source>) -> bool {
         match source {
             Ok(mut source) => {
-                let start = self.starts.remove(&id).filter(|s| *s > 0.0 && source.info().seekable);
+                let start = self.starts.get(&id).copied().filter(|s| *s > 0.0 && source.info().seekable);
                 let mut base = 0.0;
                 if let Some(at) = start {
                     let went = self.away(move || {
@@ -808,6 +817,7 @@ impl Worker {
                     }
                 }
                 let format = source.info().clone();
+                self.fit_tail(id, &format, base);
                 self.current = Some((id, source));
                 self.start_segment(id, base, format);
                 true
@@ -817,6 +827,15 @@ impl Worker {
                 false
             }
         }
+    }
+
+    /// The held end fades over no more than half of the track that follows (a
+    /// jingle can be shorter than the crossfade); the rest of it plays before.
+    fn fit_tail(&mut self, id: u64, format: &Format, base: f64) {
+        let Some(d) = format.duration else { return };
+        let half = (d - base).max(0.0) / 2.0 / f64::from(self.speed_of(id, format).max(0.1));
+        let over = self.tail.len().saturating_sub((half * f64::from(self.rate)) as usize * 2);
+        self.backlog.extend(self.tail.drain(..over));
     }
 
     /// What is still to be heard from frame `read` on (empty when it isn't known).
@@ -877,6 +896,9 @@ impl Worker {
     fn begin_fade(&mut self, id: u64, input: Input, speed: f32, start: f64, secs: f32) {
         // What was to follow is off. (An end held back for it plays as it is.)
         (self.queued, self.opening) = (None, None);
+        if self.waiting {
+            self.end_here();
+        }
         if !self.mixing {
             self.backlog.append(&mut self.tail);
         }
@@ -950,6 +972,7 @@ impl Worker {
         self.speeds.insert(fade.id, fade.speed);
         self.starts.retain(|k, _| *k > fade.id);
         (self.queued, self.opening) = (None, None);
+        self.waiting = false;
         self.done.clear();
         (self.mixing, self.mixed, self.tail) = (!old.is_empty(), 0, old);
         let rate = format.rate;
@@ -984,6 +1007,7 @@ impl Worker {
             }
             Cmd::Load { id, input, play, speed, start } => {
                 self.fade = None;
+                self.waiting = false;
                 self.flush();
                 self.speeds.clear();
                 self.speeds.insert(id, speed);
@@ -1004,9 +1028,19 @@ impl Worker {
             }
             Cmd::Unqueue => {
                 (self.queued, self.opening) = (None, None);
+                if self.waiting {
+                    return self.end_here();
+                }
+                let heard = self.heard();
+                // Its start may be mixed over the heard one's last seconds: those
+                // are decoded again, to be heard to the end.
+                if let Some(at) = self.next_behind().filter(|_| self.crossfade_secs() > 0.0 && self.done.iter().any(|(id, _)| Some(*id) == heard)) {
+                    self.back_to_audible();
+                    self.opening = None;
+                    return self.command(Cmd::Seek(at));
+                }
                 // A next track already decoded behind the heard one's end
                 // goes too, and playback ends where it would have begun.
-                let heard = self.heard();
                 if let Some(end) = self.cut_next() {
                     self.timeline.lock().unwrap().end = Some(end);
                     self.done.retain(|(id, _)| Some(*id) == heard);
@@ -1018,15 +1052,8 @@ impl Worker {
                 self.opening = None;
                 // The old next track already decoding behind the heard one's
                 // end: it's dropped, and the heard one picks up from where it is.
-                let read = self.shared.frames_read.load(Ordering::Acquire);
-                let heard = self.heard();
-                let at = {
-                    let t = self.timeline.lock().unwrap();
-                    let past = t.segments.iter().any(|s| s.start > read && Some(s.id) != heard);
-                    let seg = t.segments.iter().take_while(|s| s.start <= read).last();
-                    seg.filter(|_| past).map(|s| s.at(read, self.rate as f64))
-                };
-                if let Some(at) = at {
+                self.waiting = false;
+                if let Some(at) = self.next_behind() {
                     self.back_to_audible();
                     self.opening = None;
                     self.command(Cmd::Seek(at));
@@ -1055,7 +1082,7 @@ impl Worker {
             }
             Cmd::Play => {
                 // Decoded to its end, but with seconds still to be heard: it plays on.
-                if self.current.is_some() || self.timeline.lock().unwrap().end.is_some() {
+                if self.current.is_some() || self.waiting || self.timeline.lock().unwrap().end.is_some() {
                     self.set_state(State::Playing);
                 }
             }
@@ -1072,6 +1099,7 @@ impl Worker {
                     self.timeline.lock().unwrap().opening = false;
                 }
                 self.back_to_audible();
+                self.waiting = false;
                 self.flush();
                 self.queued = None;
                 self.opening = None;
@@ -1137,6 +1165,13 @@ impl Worker {
     fn back_to_audible(&mut self) -> bool {
         let heard = self.heard();
         let Some(i) = self.done.iter().position(|(id, _)| Some(*id) == heard) else { return false };
+        if self.waiting {
+            // The next one is still opening, and still follows.
+            self.waiting = false;
+            self.current = self.done.drain(i..).next();
+            self.done.clear();
+            return true;
+        }
         // ponytail: with a track already opening behind them, things stay as they were.
         if self.opening.is_some() {
             return false;
@@ -1158,6 +1193,17 @@ impl Worker {
         true
     }
 
+    /// When another track is decoding already behind the end of the heard one:
+    /// the place in the heard one.
+    fn next_behind(&self) -> Option<f64> {
+        let read = self.shared.frames_read.load(Ordering::Acquire);
+        let heard = self.heard();
+        let t = self.timeline.lock().unwrap();
+        let past = t.segments.iter().any(|s| s.start > read && Some(s.id) != heard);
+        let seg = t.segments.iter().take_while(|s| s.start <= read).last();
+        seg.filter(|_| past).map(|s| s.at(read, self.rate as f64))
+    }
+
     /// The track the output is playing now.
     fn heard(&self) -> Option<u64> {
         let read = self.shared.frames_read.load(Ordering::Acquire);
@@ -1171,7 +1217,7 @@ impl Worker {
             r.reset();
             self.route(&rest);
         }
-        // Shorter than the crossfade into it: the last track's end stops here too.
+        // Shorter than it said: the last track's end stops here too.
         if self.mixing {
             (self.tail, self.mixed, self.mixing) = (Vec::new(), 0, false);
         }
@@ -1190,22 +1236,42 @@ impl Worker {
         self.speeds.retain(|k, _| *k >= oldest);
         // Gapless: the next track's audio follows directly in the ring
         // (crossfading: mixed over the held end).
-        let next = if let Some((next, rx)) = self.opening.take() {
-            match self.wait(&rx) {
-                Some(source) => self.opened(next, source),
-                None if self.replaced() => false,
-                None => self.opened(next, Err(anyhow::anyhow!("couldn't open the next track"))),
+        self.open_queued_early();
+        self.waiting = true;
+        let ready = self.opening.as_ref().is_none_or(|(_, rx)| {
+            // (A file of this computer is there in a moment; the ring plays on.)
+            let since = Instant::now();
+            while rx.is_empty() && since.elapsed() < Duration::from_millis(100) {
+                std::thread::sleep(Duration::from_millis(1));
             }
-        } else if let Some((next, input)) = self.queued.take() {
-            self.open(next, input)
-        } else {
-            false
+            !rx.is_empty()
+        });
+        if ready {
+            return self.follow();
+        }
+        // It takes its time (a slow server): the controls answer meanwhile, see `run`.
+        self.backlog.append(&mut self.tail);
+        self.drain_backlog();
+    }
+
+    /// The next track follows the one that ended, or that was the last.
+    fn follow(&mut self) {
+        self.waiting = false;
+        let next = match self.opening.take() {
+            Some((next, rx)) => self.opened(next, rx.try_recv().unwrap_or_else(|_| Err(anyhow::anyhow!("couldn't open the next track")))),
+            None => false,
         };
         if next {
             self.mixing = !self.tail.is_empty();
             self.mixed = 0;
             return;
         }
+        self.end_here();
+    }
+
+    /// Nothing follows: it ends with what is converted so far.
+    fn end_here(&mut self) {
+        self.waiting = false;
         self.backlog.append(&mut self.tail);
         self.drain_backlog();
         let end = self.converted();
@@ -1255,3 +1321,6 @@ impl Worker {
         }
     }
 }
+
+#[cfg(test)]
+mod round2_tests;

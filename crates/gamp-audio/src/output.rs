@@ -211,6 +211,11 @@ struct Limiter {
     release: f32,
     hold: u32,
     held: u32,
+    /// The volume left and right, and Pause (0) or Play (1), on their way to
+    /// where they were set: a jump between two samples is a crackle.
+    level: Option<[f32; 3]>,
+    /// As far as they go in a sample: all the way in 5 ms.
+    step: f32,
 }
 
 /// About -1 dB: a little room below full scale.
@@ -218,7 +223,17 @@ const CEILING: f32 = 0.89;
 
 impl Limiter {
     fn new(rate: u32) -> Limiter {
-        Limiter { gain: 1.0, release: 1.0 - (-1.0 / (0.25 * rate as f32)).exp(), hold: rate / 20, held: 0 }
+        Limiter { gain: 1.0, release: 1.0 - (-1.0 / (0.25 * rate as f32)).exp(), hold: rate / 20, held: 0, level: None, step: 200.0 / rate as f32 }
+    }
+
+    /// One sample nearer to `to`.
+    #[inline]
+    fn ease(&mut self, to: [f32; 3]) -> [f32; 3] {
+        let l = self.level.get_or_insert(to);
+        for (l, t) in l.iter_mut().zip(to) {
+            *l += (t - *l).clamp(-self.step, self.step);
+        }
+        *l
     }
 
     #[inline]
@@ -273,7 +288,12 @@ impl Tap {
             self.eq.set(eq);
         }
         let silence = T::from_sample(0.0f32);
-        if s.paused.load(Ordering::Relaxed) || s.refilling.load(Ordering::Acquire) {
+        let paused = s.paused.load(Ordering::Relaxed);
+        let faded = |l: &Limiter| paused && l.level.is_none_or(|l| l[2] <= 0.0);
+        if faded(&self.limiter) || s.refilling.load(Ordering::Acquire) {
+            if paused {
+                self.limiter.level.get_or_insert_default()[2] = 0.0;
+            }
             out.iter_mut().for_each(|o| *o = silence);
             return;
         }
@@ -284,6 +304,11 @@ impl Tap {
         let mut played = 0u64;
         let mut starved = false;
         for frame in out.chunks_mut(channels) {
+            if faded(&self.limiter) {
+                // Paused, and faded out: the rest stays for later.
+                frame.iter_mut().for_each(|o| *o = silence);
+                continue;
+            }
             let (l, r) = match (self.ring.pop(), self.ring.pop()) {
                 (Ok(l), Ok(r)) => {
                     played += 1;
@@ -300,7 +325,8 @@ impl Tap {
             self.eq.process(&mut lr);
             let [l, r] = lr;
             let _ = self.analysis.push((l + r) * 0.5);
-            let (l, r) = self.limiter.run(l * gl, r * gr);
+            let [vl, vr, on] = self.limiter.ease([gl, gr, if paused { 0.0 } else { 1.0 }]);
+            let (l, r) = self.limiter.run(l * vl * on, r * vr * on);
             if channels == 1 {
                 frame[0] = T::from_sample((l + r) * 0.5);
             } else {
@@ -715,3 +741,6 @@ mod tests {
         assert_eq!((play(0), play(16)), (0, 16), "a new song starts at once");
     }
 }
+#[cfg(test)]
+#[path = "round2_output.rs"]
+mod round2_output;

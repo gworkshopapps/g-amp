@@ -738,7 +738,7 @@ impl App {
         } else {
             let (x, _) = self.win(Kind::Library).map(|w| w.cursor).unwrap_or((0, 0));
             if x < 11 + 152 {
-                let top = self.lib.view.tree_top as isize - (lines * 2.0) as isize;
+                let top = self.lib.view.tree_top as isize - (lines * 3.0).round() as isize;
                 let max = self.lib.view.tree.len().saturating_sub(self.lib.view.tree_rows());
                 self.lib.view.tree_top = top.clamp(0, max as isize) as usize;
             } else {

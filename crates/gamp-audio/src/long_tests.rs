@@ -83,12 +83,12 @@ fn paused_while_the_next_one_fails_play_still_answers() {
     let a = p.load(file(300.0, 12.0), true);
     let (next, fail) = failing();
     p.queue(next);
-    // Read to its end 4 s in; from there the last 3 s are held back.
-    until(&p, "4.5 s in", 60, |s| s.track == Some(a) && s.position > 4.5);
+    // Read to its end 7 s in; from there the next one is waited for.
+    until(&p, "7.6 s in", 90, |s| s.track == Some(a) && s.position > 7.6);
     p.pause();
     until(&p, "paused", 5, |s| s.state == State::Paused);
     fail.send(()).unwrap();
-    assert!(p.events().iter().any(|e| matches!(e, Event::Error { .. })));
+    assert!(std::iter::from_fn(|| p.events().recv_timeout(Duration::from_secs(20)).ok()).any(|e| matches!(e, Event::Error { .. })));
     std::thread::sleep(Duration::from_millis(200));
     p.play();
     std::thread::sleep(Duration::from_secs(3));
@@ -112,7 +112,7 @@ fn stop_answers_while_a_held_back_end_drains() {
     p.queue(next);
     until(&p, "playing", 60, |s| s.track == Some(a) && s.position > 16.2);
     fail.send(()).unwrap();
-    assert!(p.events().iter().any(|e| matches!(e, Event::Error { .. })));
+    assert!(std::iter::from_fn(|| p.events().recv_timeout(Duration::from_secs(20)).ok()).any(|e| matches!(e, Event::Error { .. })));
     std::thread::sleep(Duration::from_millis(100));
     // (Counted in what comes out: the time shown runs ahead for a moment while the ring is emptied.)
     let heard = || p.shared.heard.lock().unwrap().len() as f32 / RATE;

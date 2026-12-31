@@ -493,6 +493,9 @@ impl App {
         let Some(r) = self.update.clone() else { return self.update_check(true) };
         let Some((name, url)) = r.asset.clone() else {
             crate::backend::open_in_browser(&r.page);
+            if self.update_now {
+                return self.update_off("there is no file for this computer; see the download page");
+            }
             return self.say("OPENED THE DOWNLOAD PAGE");
         };
         // A second click doesn't start it over.

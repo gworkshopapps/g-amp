@@ -388,8 +388,8 @@ async fn call(acc: &Account, api: &str, method: &str, params: &[(&str, &str)]) -
             return Ok(body["data"].clone());
         }
         let code = body["error"]["code"].as_u64().unwrap_or(0);
-        // 106, 107, 119: the session ended. Sign in again, once.
-        if attempt == 0 && matches!(code, 105 | 106 | 107 | 119) {
+        // Sign in again, once.
+        if attempt == 0 && session_over(code) {
             continue;
         }
         return Err(bad_gateway(format!("{}: Audio Station error {code}", acc.name)));
@@ -468,6 +468,11 @@ pub async fn browse(acc: &Account, node: &str) -> Result<Listing, ApiError> {
 pub async fn search(acc: &Account, q: &str) -> Result<Listing, ApiError> {
     let r = call(acc, "SYNO.AudioStation.Search", "list", &[("keyword", q), ("library", "all"), ("limit", "500"), ("offset", "0"), ("sort_by", "title"), EXTRA]).await?;
     Ok(Listing::of(songs(&r["songs"])))
+}
+
+/// DSM's word for a session that ended (105: not allowed, which it says then too).
+pub(super) fn session_over(code: u64) -> bool {
+    matches!(code, 105 | 106 | 107 | 119)
 }
 
 /// A new sign-in: the NAS forgot the session (it was started again, or this

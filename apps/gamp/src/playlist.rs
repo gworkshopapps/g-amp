@@ -375,8 +375,18 @@ impl Playlist {
     }
 
     pub fn append(&mut self, entries: Vec<Entry>) {
+        let had = self.entries.len();
         self.entries.extend(entries);
-        self.reshuffle();
+        if !self.shuffle || had == 0 {
+            return self.reshuffle();
+        }
+        // Among those still to come; what was heard stays behind.
+        let mut seed = seed_now();
+        for i in had..self.entries.len() {
+            let from = self.pos() + 1;
+            let at = from + (xorshift(&mut seed) % (self.order.len() - from + 1) as u64) as usize;
+            self.order.insert(at, i);
+        }
     }
 
     pub fn current(&self) -> Option<&Entry> {

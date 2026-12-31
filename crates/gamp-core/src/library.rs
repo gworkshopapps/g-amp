@@ -38,6 +38,8 @@ pub const AUDIO_TYPES: &[(&str, &str)] = &[
 /// not music (Synology's thumbnails and recycle bin among them).
 pub(crate) const SKIP_DIRS: &[&str] = &[
     "@eaDir",
+    "@Recycle",
+    "@Recently-Snapshot",
     "#recycle",
     "#snapshot",
     ".AppleDouble",

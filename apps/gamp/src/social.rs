@@ -165,7 +165,9 @@ impl Social {
         let key = e.key();
         let now = Instant::now();
         // Another song, or this one from its start again after it counted (Repeat, or the next day).
-        if self.now.as_ref().is_none_or(|n| n.key != key || n.counted && elapsed + 5.0 < n.elapsed && elapsed < 5.0) {
+        // Stopped, it begins anew as well.
+        let again = |n: &Play| n.counted && elapsed + 5.0 < n.elapsed && elapsed < 5.0 || !playing && elapsed == 0.0 && n.elapsed > 0.0;
+        if self.now.as_ref().is_none_or(|n| n.key != key || again(n)) {
             self.track = Track { artist: e.artist.clone(), title: e.title.clone(), album: String::new(), duration };
             self.now = Some(Play { key, since: None, heard: 0.0, counted: false, tick: now, elapsed });
         }

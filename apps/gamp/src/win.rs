@@ -434,6 +434,7 @@ impl Win {
             buf.iter_mut().for_each(|p| *p &= 0x00FF_FFFF);
             let _ = buf.present();
             self.dirty = false;
+            self.refocused = false;
             return;
         }
         let cols = taps(bw, fw);

@@ -307,6 +307,112 @@ fn id3_len(h: &[u8; 16]) -> Option<u64> {
     Some(10 + h[6..10].iter().fold(0u64, |n, b| n << 7 | u64::from(*b)))
 }
 
+/// A file, with the sizes in a WAV's or AIFF's header put right where they
+/// were never written (the recorder lost its power, or wrote into a pipe).
+fn from_disk(path: &std::path::Path) -> std::io::Result<Box<dyn MediaSource>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let mut head = Vec::new();
+    f.by_ref().take(64 << 10).read_to_end(&mut head)?;
+    f.seek(SeekFrom::Start(0))?;
+    let big = match (head.get(..4), head.get(8..12)) {
+        (Some(b"RIFF"), Some(b"WAVE")) => false,
+        (Some(b"FORM"), Some(b"AIFF" | b"AIFC")) => true,
+        _ => return Ok(Box::new(f)),
+    };
+    let read = |at: usize| head.get(at..at + 4).map(|b| b.try_into().unwrap()).map(|b| if big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) });
+    let bytes = |n: u64| if big { (n.min(u64::from(u32::MAX)) as u32).to_be_bytes() } else { (n.min(u64::from(u32::MAX)) as u32).to_le_bytes() };
+    let unset = |n: Option<u32>| matches!(n, Some(0 | 0xffff_ffff | 0x7fff_ffff..=0x8000_0000));
+    let mut fix = Vec::new();
+    if unset(read(4)) {
+        fix.push((4u64, bytes(len.saturating_sub(8))));
+    }
+    // Chunk by chunk to the sound, which is the last one without a size.
+    let (mut at, mut frame, mut count) = (12usize, 0u64, None);
+    while let Some(size) = read(at + 4) {
+        match &head[at..at + 4] {
+            b"COMM" => {
+                let two = |n: usize| head.get(n..n + 2).map_or(0, |b| u64::from(u16::from_be_bytes([b[0], b[1]])));
+                frame = two(at + 8) * two(at + 14).div_ceil(8);
+                count = Some(at + 10).filter(|c| unset(read(*c)));
+            }
+            b"data" | b"SSND" => {
+                let sound = len.saturating_sub(at as u64 + 8);
+                if unset(Some(size)) {
+                    fix.push((at as u64 + 4, bytes(sound)));
+                }
+                if let Some(c) = count.filter(|_| frame > 0) {
+                    fix.push((c as u64, bytes(sound.saturating_sub(8) / frame)));
+                }
+                break;
+            }
+            _ => {}
+        }
+        at += 8 + size as usize + (size as usize & 1);
+    }
+    Ok(if fix.is_empty() { Box::new(f) } else { Box::new(Mended { inner: f, pos: 0, len, fix }) })
+}
+
+/// A file read with a few numbers in it replaced.
+struct Mended {
+    inner: std::fs::File,
+    pos: u64,
+    len: u64,
+    fix: Vec<(u64, [u8; 4])>,
+}
+
+impl std::io::Read for Mended {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = std::io::Read::read(&mut self.inner, buf)?;
+        for (at, new) in &self.fix {
+            for (i, b) in new.iter().enumerate() {
+                if let Some(old) = (at + i as u64).checked_sub(self.pos).and_then(|o| buf[..n].get_mut(o as usize)) {
+                    *old = *b;
+                }
+            }
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for Mended {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.pos = std::io::Seek::seek(&mut self.inner, to)?;
+        Ok(self.pos)
+    }
+}
+
+impl MediaSource for Mended {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
+/// A file's length by going through it without decoding (a second at most).
+fn walked(path: &std::path::Path, ext: Option<&str>) -> Option<f64> {
+    let source = Input::Media { source: from_disk(path).ok()?, ext: ext.map(Into::into), duration: None, fragmented: false, start: 0.0, reopen: None };
+    let Source::Media(mut m) = Source::open(source).ok()? else { return None };
+    let id = m.track;
+    let tb = m.reader().tracks().iter().find(|t| t.id == id)?.time_base?;
+    let (since, mut first, mut end) = (std::time::Instant::now(), None, 0);
+    while let Ok(Some(p)) = m.reader().next_packet() {
+        if p.track_id == id {
+            first.get_or_insert(p.pts.get());
+            end = end.max(p.pts.get() + p.dur.get() as i64);
+        }
+        if since.elapsed().as_secs() >= 1 {
+            return None;
+        }
+    }
+    let ticks = end - first?;
+    Some(ticks as f64 * f64::from(tb.numer.get()) / f64::from(tb.denom.get())).filter(|d| *d > 0.0)
+}
+
 /// Seconds up to the last whole page of an Ogg file, by its sample count.
 fn last_page(path: &std::path::Path, rate: u32) -> Option<f64> {
     use std::io::{Read, Seek, SeekFrom};
@@ -353,7 +459,7 @@ impl Source {
             Input::File(path) => {
                 let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase());
                 let media = |source, duration, fragmented| Input::Media { source, ext: ext.clone(), duration, fragmented, start: 0.0, reopen: None };
-                let mut plain = Source::open(media(Box::new(std::fs::File::open(&path)?), None, false))?;
+                let mut plain = Source::open(media(from_disk(&path)?, None, false))?;
                 let Source::Media(m) = &mut plain else { return Ok(plain) };
                 if m.info.duration.is_none() && m.reader().format_info().short_name == "ogg" {
                     // Cut short, or a page is damaged: as long as its last whole page says.
@@ -362,6 +468,14 @@ impl Source {
                     }
                 }
                 if !m.is_mpeg() {
+                    // Written through a pipe, or in pieces: no length in it, so it's looked for.
+                    if m.info.duration.is_none() {
+                        let gain = m.gain;
+                        if let Some(Ok(Source::Media(mut m))) = walked(&path, ext.as_deref()).map(|d| Source::open(media(from_disk(&path)?, Some(d), false))) {
+                            m.gain = gain;
+                            return Ok(Source::Media(m));
+                        }
+                    }
                     return Ok(plain);
                 }
                 let header = xing(&mut std::fs::File::open(&path)?);

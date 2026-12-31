@@ -779,6 +779,11 @@ pub async fn media(sid: &str, id: &str, sig: &str, headers: &HeaderMap) -> Resul
         }
         // Words where the music should be: DSM says so when it forgot the session.
         Ok(r) if acc.kind == Kind::Synology && words(&r) => {
+            let said = axum::body::to_bytes(r.into_body(), 64 << 10).await.unwrap_or_default();
+            let code = serde_json::from_slice::<Value>(&said).ok().and_then(|v| v["error"]["code"].as_u64()).unwrap_or(0);
+            if !synology::session_over(code) {
+                return Err(bad_gateway(format!("{} couldn't play this (error {code})", acc.name)));
+            }
             synology::sign_in_again(&acc).await?;
             let r = proxy(&acc.name, upstream(&acc, id).await?, headers).await?;
             if words(&r) { Err(bad_gateway(format!("{} couldn't play this", acc.name))) } else { Ok(r) }

@@ -98,6 +98,14 @@ impl App {
         if self.drop.cost_ms > 7.0 { crate::app::TICK } else { crate::app::VIS_TICK }
     }
 
+    /// The preset's name goes after its time, also when nothing moves.
+    pub fn drop_tick_name(&mut self) {
+        if self.drop.name_until.is_some_and(|t| Instant::now() >= t) {
+            self.drop.name_until = None;
+            self.mark(Kind::Vis);
+        }
+    }
+
     pub fn drop_redraw(&mut self) {
         let started = Instant::now();
         self.drop_redraw_inner();

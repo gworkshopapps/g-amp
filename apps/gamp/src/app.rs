@@ -181,6 +181,14 @@ pub struct App {
     pub quit: bool,
     /// The row a playlist drag started on (reordering).
     pub(crate) pl_drag: Option<usize>,
+    /// The row last clicked (Shift+click reaches from there), and one of several
+    /// selected that was just pressed: let go undragged, it alone is meant.
+    pl_anchor: Option<usize>,
+    pl_pick: Option<usize>,
+    /// Parts of a row a trackpad has scrolled so far.
+    wheel_rest: Option<(Kind, f64)>,
+    /// The last song in line was heard to its end.
+    ran_out: bool,
     pub(crate) backend: Option<crate::backend::Backend>,
     pub(crate) lib: crate::library::LibState,
     pub(crate) jump: crate::jump::JumpState,
@@ -245,6 +253,8 @@ pub struct App {
     pub(crate) saved: (Option<Instant>, usize, u64),
     /// Dialogs that are open (Linux: Gamp goes on meanwhile).
     asking: Vec<std::mem::Discriminant<Ask>>,
+    /// Another update to ask about when that question is answered.
+    ask_next: Option<Ask>,
     /// Work on files, going on beside the windows (see `beside`).
     jobs: Vec<Job>,
     /// Something may have changed: saved at this time.
@@ -409,6 +419,10 @@ impl App {
             data_dir: data_dir(),
             quit: false,
             pl_drag: None,
+            pl_anchor: None,
+            pl_pick: None,
+            wheel_rest: None,
+            ran_out: false,
             drops: Vec::new(),
             drop_target: None,
             backend,
@@ -445,6 +459,7 @@ impl App {
             skin_asked: 0,
             saved: (None, 0, 0),
             asking: Vec::new(),
+            ask_next: None,
             jobs: Vec::new(),
             save_due: None,
             stirred: Instant::now(),
@@ -855,11 +870,11 @@ impl App {
         Some(Rect { x, y, w, h })
     }
 
-    /// Moves the main-stack windows at or below `from`'s bottom edge by `dy`.
+    /// Moves the windows at or below `from`'s bottom edge by `dy`.
     /// Only windows docked into the same stack as `from` (`k`'s place
     /// before the change) move; one parked elsewhere stays put.
     fn shift_below(&mut self, k: Kind, from: Rect, dy: i32) {
-        let stack: Vec<(Kind, Rect)> = [Kind::Main, Kind::Eq, Kind::Playlist].into_iter().filter(|o| *o != k).filter_map(|o| Some((o, self.rect(o)?))).collect();
+        let stack: Vec<(Kind, Rect)> = Self::DOCKABLE.into_iter().filter(|o| *o != k).filter_map(|o| Some((o, self.rect(o)?))).collect();
         let mut rects: Vec<Rect> = stack.iter().map(|s| s.1).collect();
         rects.push(from);
         let start = if k == Kind::Main { rects.len() - 1 } else { stack.iter().position(|s| s.0 == Kind::Main).unwrap_or(rects.len() - 1) };
@@ -910,6 +925,11 @@ impl App {
         self.size = size.clamp(1.0, 3.0);
         self.close_menus();
         let top = self.win(Kind::Main).map(|w| w.pos);
+        // Those docked to the main window follow; one parked elsewhere stays there.
+        let kinds: Vec<Kind> = Self::DOCKABLE.into_iter().filter(|k| self.rect(*k).is_some()).collect();
+        let rects: Vec<Rect> = kinds.iter().filter_map(|k| self.rect(*k)).collect();
+        let main = kinds.iter().position(|k| *k == Kind::Main);
+        let docked: Vec<Kind> = main.map(|m| layout::docked_group(&rects, m).into_iter().map(|i| kinds[i]).collect()).unwrap_or_default();
         for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Jump, Kind::Info] {
             self.resize_window(k);
         }
@@ -917,7 +937,7 @@ impl App {
         if let (Some((x, y)), Some(scale)) = (top, self.win(Kind::Main).map(Win::scale)) {
             let mut next = y + (self.logical_size(Kind::Main).height as f64 * scale) as i32;
             for k in [Kind::Eq, Kind::Playlist] {
-                if self.win(k).is_some_and(|w| w.visible) {
+                if docked.contains(&k) {
                     if let Some(w) = self.wins.get_mut(&k) {
                         w.move_to(x, next);
                     }
@@ -927,7 +947,7 @@ impl App {
         }
         // The library and G-Drop stay docked beside the stack.
         for k in [Kind::Library, Kind::Vis] {
-            if self.win(k).is_some_and(|w| w.visible) {
+            if docked.contains(&k) {
                 self.attach(k);
             }
         }
@@ -1007,6 +1027,11 @@ impl App {
     /// Loads the current row; `skip`: by Next or Previous, which can fade.
     fn load_row(&mut self, play: bool, skip: bool) {
         let Some(entry) = self.playlist.current().cloned() else { return };
+        // Picked while Shift+V fades the one before out: that was meant for it, not for this one.
+        if play && self.sleep_at.is_some_and(|(_, fade)| fade != SLEEP_FADE) {
+            self.sleep_at = None;
+            self.player.set_volume(self.main.volume);
+        }
         gamp_core::sources::icy::forget();
         self.station = None;
         // The list follows the track that plays, as Winamp's did.
@@ -1027,10 +1052,7 @@ impl App {
                 }
                 self.player.set_next_speed(if entry.spoken { self.speed } else { 1.0 });
                 // A long thing picked from its start goes on from where it was left.
-                let start = match self.places.place(&entry.file_key()) {
-                    Some(at) if self.resume.is_none() && entry.start == 0.0 && crate::longform::keeps_place(&entry, None) => at,
-                    _ => entry.start,
-                };
+                let start = if self.resume.is_none() { self.begins_at(&entry) } else { entry.start };
                 let id = if play && skip && self.fades_to(&entry) { self.player.fade_to(input, start, self.crossfade) } else { self.player.load_at(input, play, start) };
                 self.ids.insert(id, self.playlist.current);
                 self.loaded = Some(id);
@@ -1074,6 +1096,12 @@ impl App {
         self.queue_first(index, self.playlist.after(index));
     }
 
+    /// Where an entry starts: a long thing goes on from where it was left.
+    fn begins_at(&self, e: &Entry) -> f64 {
+        let place = || self.places.place(&e.file_key()).filter(|_| crate::longform::keeps_place(e, None));
+        if e.start == 0.0 { place().unwrap_or(0.0) } else { e.start }
+    }
+
     /// Lines up row `next` to play after row `index`, or the first one after
     /// it that can be opened. False when nothing is lined up.
     fn queue_first(&mut self, index: usize, mut next: Option<usize>) -> bool {
@@ -1100,7 +1128,7 @@ impl App {
                     let spoken = entry.spoken || self.playlist.entries.get(index).is_some_and(|e| e.spoken);
                     self.player.set_crossfade(if spoken { 0.0 } else { self.crossfade });
                     self.player.set_next_speed(if entry.spoken { self.speed } else { 1.0 });
-                    let id = self.player.queue_as(key, input, entry.start);
+                    let id = self.player.queue_as(key, input, self.begins_at(&entry));
                     self.ids.insert(id, row);
                     return true;
                 }
@@ -1257,6 +1285,7 @@ impl App {
     }
 
     fn place_entries(&mut self, entries: Vec<Entry>, replace: bool) {
+        self.changed(); // (they may have come late, long after the click)
         // Song after song played from the library: each a list of one, which
         // mustn't push out the one somebody put together.
         if replace && (self.playlist.entries.len() > 1 || self.undo.is_empty()) {
@@ -1379,6 +1408,8 @@ impl App {
                 std::thread::spawn(move || proxy.send_event(crate::backend::UserEvent::Dialog(crate::dialog::run(ask, &data))));
                 #[cfg(windows)]
                 self.question_later();
+            } else if matches!(ask, Ask::Update(_)) {
+                self.ask_next = Some(ask);
             }
             return;
         }
@@ -1462,6 +1493,11 @@ impl App {
                 }
             }
             Ask::Update(_) if a.yes => self.update_install(),
+            Ask::Update(_) if self.ask_next.is_some() => {
+                if let Some(ask) = self.ask_next.take() {
+                    self.ask(ask);
+                }
+            }
             Ask::Stats => {
                 self.stats_told = true;
                 self.stats_off = !a.yes;
@@ -1524,7 +1560,10 @@ impl App {
         if forward && removed && self.main.state != PlayState::Stopped {
             return self.load_row(true, true);
         }
-        self.go(forward, self.main.state != PlayState::Stopped, true);
+        let play = self.main.state != PlayState::Stopped;
+        if self.go(forward, play, true) && !play {
+            self.player.stop(); // loaded, it would count as paused, and the next Next would play
+        }
     }
 
     /// To the next (or previous) row; playing, past the ones that are missing. False,
@@ -1563,8 +1602,10 @@ impl App {
         }
     }
 
-    fn seek_by(&mut self, secs: f64) {
-        self.seek((self.main.elapsed + secs).max(0.0));
+    pub(crate) fn seek_by(&mut self, secs: f64) {
+        // From where the last one goes, which may not be there yet: three times 30 s is 90.
+        let from = self.seek_wait.map_or(self.main.elapsed, |w| w.0 - self.part_start());
+        self.seek((from + secs).max(0.0));
     }
 
     /// Where the current playlist row begins in its file.
@@ -1674,6 +1715,7 @@ impl App {
                 AudioEvent::Started { id, .. } if self.old_news(id) => {}
                 AudioEvent::Started { id, format } => {
                     self.failed = 0;
+                    self.ran_out = false;
                     self.fades = self.ids.get(&id).and_then(|i| self.playlist.entries.get(*i)).is_some_and(|e| !e.live && !e.spoken);
                     if !format.seekable {
                         // It can't be taken to a place: it plays from where it is.
@@ -1681,6 +1723,10 @@ impl App {
                         self.resume = None;
                     }
                     if let Some(&i) = self.ids.get(&id) {
+                        if self.playlist.current != i {
+                            self.pl.reveal(i);
+                            self.mark(Kind::Playlist);
+                        }
                         self.playlist.current = i;
                         self.update_title();
                         self.queue_after(i);
@@ -1696,6 +1742,8 @@ impl App {
                 }
                 AudioEvent::Finished { .. } => {
                     self.seek_wait = None;
+                    // (The next one, when it is lined up, says Started right after.)
+                    self.ran_out = !self.stop_after;
                     if std::mem::take(&mut self.stop_after) {
                         self.say("STOPPED AFTER THE TRACK");
                     }
@@ -1771,6 +1819,13 @@ impl App {
         self.main.state = state;
         self.main.elapsed = elapsed;
         self.long_tick(&s);
+        // The end, and a radio station comes next: it can't be lined up ahead, so it's started now.
+        if state == PlayState::Stopped && std::mem::take(&mut self.ran_out) {
+            let next = self.playlist.after(self.playlist.current);
+            if next.and_then(|i| self.playlist.entries.get(i)).is_some_and(|e| e.live) {
+                self.go(true, true, false);
+            }
+        }
         if state == PlayState::Playing && self.playlist.current().is_some_and(|e| e.live) {
             let now = gamp_core::sources::icy::title();
             if now.is_some() && now != self.station {
@@ -1962,6 +2017,7 @@ impl App {
                 self.mark(Kind::Main);
             }
         }
+        self.drop_tick_name();
         self.media_tick();
         self.social_poll();
         self.lib_poll();
@@ -2369,17 +2425,23 @@ impl App {
                 if dbl {
                     self.play_index(i);
                 } else if self.modifiers.shift_key() {
-                    let anchor = self.pl.selected.iter().next().copied().unwrap_or(i);
+                    let last = self.pl_anchor.filter(|a| *a < self.playlist.entries.len());
+                    let anchor = last.or(self.pl.selected.iter().next().copied()).unwrap_or(i);
+                    self.pl_anchor = Some(anchor);
                     let (a, b) = (anchor.min(i), anchor.max(i));
                     self.pl.selected = (a..=b).collect();
                 } else if self.modifiers.control_key() || self.modifiers.super_key() {
                     if !self.pl.selected.remove(&i) {
                         self.pl.selected.insert(i);
                     }
+                    self.pl_anchor = Some(i);
                 } else {
                     if !self.pl.selected.contains(&i) {
                         self.pl.selected = BTreeSet::from([i]);
+                    } else if self.pl.selected.len() > 1 {
+                        self.pl_pick = Some(i); // (all of them may be about to be dragged)
                     }
+                    self.pl_anchor = Some(i);
                     self.pl_drag = Some(i);
                 }
                 self.sync_playlist();
@@ -2428,6 +2490,7 @@ impl App {
                 if to != from {
                     self.move_selection(to as isize - from as isize);
                     self.pl_drag = Some(to);
+                    self.pl_pick = None;
                 }
             }
             _ => {}
@@ -2464,6 +2527,10 @@ impl App {
 
     fn pl_release(&mut self, el: Option<&ActiveEventLoop>) {
         self.pl_drag = None;
+        if let Some(i) = self.pl_pick.take() {
+            self.pl.selected = BTreeSet::from([i]);
+            self.sync_playlist();
+        }
         let pressed = self.pl.pressed.take();
         self.mark(Kind::Playlist);
         if let Some((m, hover)) = self.pl.menu.take() {
@@ -2617,7 +2684,8 @@ impl App {
         let Some((entries, current)) = self.undo.pop() else { return };
         self.opening.clear();
         let playing = self.playlist.current().filter(|_| self.main.state != PlayState::Stopped).map(|e| e.key());
-        let found = playing.and_then(|k| entries.iter().position(|e| e.key() == k));
+        // (A song can be in the list twice: the row it had, if it is there.)
+        let found = playing.and_then(|k| Some(current).filter(|i| entries.get(*i).is_some_and(|e| e.key() == k)).or_else(|| entries.iter().position(|e| e.key() == k)));
         self.playlist.set(entries);
         self.playlist.current = found.unwrap_or(current).min(self.playlist.entries.len() - 1);
         self.playlist.reshuffle();
@@ -2825,6 +2893,19 @@ impl App {
     }
 
     pub fn wheel(&mut self, k: Kind, lines: f64) {
+        let list = matches!(k, Kind::Library | Kind::Jump | Kind::Playlist) || k == Kind::Vis && self.drop.finding;
+        // The lists move by whole rows, three to a line: a slow finger's small steps add up.
+        let lines = if list {
+            let before = self.wheel_rest.take().filter(|(w, r)| *w == k && r * lines >= 0.0).map_or(0.0, |r| r.1);
+            let rows = before + lines * 3.0;
+            self.wheel_rest = Some((k, rows - rows.trunc()));
+            if rows.trunc() == 0.0 {
+                return;
+            }
+            rows.trunc() / 3.0
+        } else {
+            lines
+        };
         match k {
             Kind::Library => self.lib_wheel(lines),
             Kind::Jump => self.jump_wheel(lines),
@@ -3051,10 +3132,11 @@ impl App {
     /// with the saved ones (so they're in the menu) and the first is used.
     fn import_presets(&mut self, path: &std::path::Path) {
         let (file, path) = (path.to_path_buf(), path.to_path_buf());
-        self.soon(move || std::fs::read(file).map(|b| eqf::parse(&b)).unwrap_or_default(), move |app, presets| app.presets_read(&path, presets));
+        let was = (self.eq.preamp, self.eq.bands);
+        self.soon(move || std::fs::read(file).map(|b| eqf::parse(&b)).unwrap_or_default(), move |app, presets| app.presets_read(&path, presets, was));
     }
 
-    fn presets_read(&mut self, path: &std::path::Path, presets: Vec<eqf::Preset>) {
+    fn presets_read(&mut self, path: &std::path::Path, presets: Vec<eqf::Preset>, was: (f32, [f32; 10])) {
         let Some(first) = presets.first().cloned() else {
             self.say("NOT AN EQUALIZER PRESET FILE");
             return;
@@ -3074,7 +3156,10 @@ impl App {
             // (Not flushed to the disk one by one: hundreds would take seconds, and the library is still there.)
             kept += usize::from(keep_as(&dir, &format!("{}.eqf", name.trim()[..end].trim_end()), &bytes, |to| std::fs::write(to, &bytes)).is_some());
         }
-        self.use_preset(&first);
+        // (From a slow drive: another may have been chosen meanwhile.)
+        if (self.eq.preamp, self.eq.bands) == was {
+            self.use_preset(&first);
+        }
         if presets.len() == 1 { self.say_f("PRESET: {}", &[&first.name]) } else { self.say_f("ADDED {} PRESETS", &[&kept]) }
     }
 
@@ -3450,7 +3535,15 @@ impl App {
                 Key::Named(NamedKey::Home) => return self.pl_cursor(isize::MIN / 2),
                 Key::Named(NamedKey::End) => return self.pl_cursor(isize::MAX / 2),
                 Key::Named(NamedKey::Delete | NamedKey::Backspace) => {
+                    let first = self.pl.selected.first().copied();
                     self.remove_selected();
+                    // The row that took its place, to go on from there.
+                    if let (Some(i), Some(last)) = (first, self.playlist.entries.len().checked_sub(1)) {
+                        self.pl.selected = BTreeSet::from([i.min(last)]);
+                        self.pl_anchor = Some(i.min(last));
+                        self.pl.reveal(i.min(last));
+                        self.sync_playlist();
+                    }
                     return self.mark_all();
                 }
                 Key::Named(NamedKey::Enter) => {
@@ -5788,3 +5881,9 @@ mod fix_tests;
 #[cfg(all(test, unix))]
 #[path = "round2_tests.rs"]
 mod round2_tests;
+#[cfg(test)]
+#[path = "round2b_tests.rs"]
+mod round2b_tests;
+#[cfg(all(test, unix))]
+#[path = "fix2_tests.rs"]
+mod fix2_tests;

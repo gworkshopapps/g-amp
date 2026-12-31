@@ -112,6 +112,23 @@ pub fn adopt_old_data(data: &std::path::Path) {
         }
         Ok(())
     }
+    /// Into what is there since, file by file.
+    fn merge(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        // Gamp's own list is written each time it closes: empty, it doesn't count.
+        let empty = |p: &std::path::Path| {
+            let v: serde_json::Value = std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            v["tracks"].as_array().is_none_or(|t| t.is_empty())
+        };
+        for e in std::fs::read_dir(from)?.flatten() {
+            let target = to.join(e.file_name());
+            if e.path().is_dir() && target.is_dir() {
+                merge(&e.path(), &target)?;
+            } else if !target.exists() || e.file_name() == "session.json" && empty(&target) {
+                std::fs::rename(e.path(), target)?;
+            }
+        }
+        Ok(())
+    }
     // Whole or not at all: cut off half way, the next start does it again.
     let new = data.with_extension("new");
     let _ = std::fs::remove_dir_all(&new);
@@ -120,10 +137,7 @@ pub fn adopt_old_data(data: &std::path::Path) {
             return std::fs::rename(&new, data);
         }
         // What is there since is newer, and stays.
-        for e in std::fs::read_dir(&new)?.flatten().filter(|e| !data.join(e.file_name()).exists()) {
-            std::fs::rename(e.path(), data.join(e.file_name()))?;
-        }
-        Ok(())
+        merge(&new, data)
     });
     let _ = std::fs::remove_dir_all(&new);
     let _ = match done {
@@ -150,3 +164,5 @@ mod review_tests;
 mod fix_tests;
 #[cfg(all(test, unix))]
 mod round2_tests;
+#[cfg(all(test, unix))]
+mod fix2_tests;

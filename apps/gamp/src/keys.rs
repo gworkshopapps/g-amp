@@ -75,7 +75,8 @@ pub fn combo(m: ModifiersState, key: &Key) -> Option<String> {
     if m.alt_key() {
         s += "Alt+";
     }
-    if m.shift_key() {
+    // (+ is Shift and = on many keyboards, and a key of its own on others.)
+    if m.shift_key() && !matches!(key, Key::Character(c) if matches!(c.as_str(), "+" | "=")) {
         s += "Shift+";
     }
     Some(s + &name)

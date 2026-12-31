@@ -26,6 +26,7 @@ impl App {
             // A fresh search each time, as Winamp's did.
             self.jump.view.search = lw::Field::new("Type part of a title");
             self.jump.view.search.focused = true;
+            self.jump.view.selected = None; // (not the pick of the last time)
             self.jump_filter();
             self.jump.view.focused = true;
         }

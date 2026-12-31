@@ -2,7 +2,7 @@
 //! double size, always on top, equalizer, volume, balance, shuffle,
 //! repeat, the playlist and its current song, the skin, G-Drop's preset.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,8 @@ use crate::playlist::Entry;
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Session {
-    pub windows: HashMap<String, (i32, i32, bool)>,
+    // (In order: the same windows have to look the same, see `save_changes`.)
+    pub windows: BTreeMap<String, (i32, i32, bool)>,
     /// `windows` are in desktop units (on a Mac, points; older sessions
     /// saved a Mac's physical pixels).
     pub units: bool,
@@ -57,7 +58,7 @@ pub struct Session {
     /// Where the current track was (seconds; 0 at its start or stopped).
     pub position: f64,
     /// The library's recent searches, by source.
-    pub searches: HashMap<String, Vec<String>>,
+    pub searches: BTreeMap<String, Vec<String>>,
     /// The language picked in Options › Language (none: the system's).
     pub lang: Option<String>,
     /// Spoken word's speed (0: never set, 1).
@@ -131,7 +132,8 @@ impl App {
     pub fn save_tick(&mut self) {
         let due = self.save_due.is_some_and(|t| Instant::now() >= t);
         if due || self.last_save.elapsed() > Duration::from_secs(10) {
-            self.save_due = None;
+            // (A change waiting to be saved goes along now.)
+            let due = self.save_due.take().is_some();
             self.last_save = Instant::now();
             // (Once a minute everything, in case something changed without a word.)
             let all = due || self.save_failed || self.saved.1 != self.playlist.current || self.saved.0.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
@@ -183,7 +185,7 @@ impl App {
     }
 
     fn snapshot(&self) -> Session {
-        let mut windows = HashMap::new();
+        let mut windows = BTreeMap::new();
         for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis] {
             if let Some(w) = self.win(k) {
                 if w.window.is_some() {
@@ -247,7 +249,7 @@ impl App {
             time_remaining: self.main.show_remaining,
             shade: (self.main.shade, self.eq.shade, self.pl.shade),
             position: self.resume_point(),
-            searches: self.lib.recent.clone(),
+            searches: self.lib.recent.clone().into_iter().collect(),
             lang: self.lang.clone(),
             keys: self.keys.custom.clone(),
             mcp: self.mcp_on,
@@ -289,7 +291,7 @@ impl App {
         self.player.set_crossfade(self.crossfade);
         self.rg = (s.rg_mode.unwrap_or(1).min(2), s.rg_level.clamp(-15.0, 15.0));
         gamp_audio::set_replay_gain(self.rg.0, self.rg.1);
-        self.lib.recent = s.searches.clone();
+        self.lib.recent = s.searches.clone().into_iter().collect();
         self.set_lang(s.lang.clone());
         self.keys = crate::keys::Keys::load(s.keys.clone());
         self.mcp_on = s.mcp;
@@ -312,6 +314,10 @@ impl App {
         self.drop.engine.auto = !s.vis_hold;
         self.modern = s.modern;
         self.load_skin(s.skin.clone().filter(|p| p.exists()));
+        // (Still being read, or on a drive that isn't there now: not forgotten.)
+        if self.skin_path.is_none() {
+            self.skin_path = s.skin.clone();
+        }
         let entries: Vec<Entry> = s
             .tracks
             .iter()
@@ -339,7 +345,9 @@ impl App {
             // Back where you were: the track loaded, paused at its place
             // (the display shows it), and Play goes on from there.
             // (Written more often than the list; only for the same song.)
-            let place = std::fs::read(self.data_dir.join(PLACE)).ok().and_then(|b| serde_json::from_slice::<Place>(&b).ok());
+            // (Written after the list; an older one is from before an older Gamp was used.)
+            let when = |f: &str| std::fs::metadata(self.data_dir.join(f)).and_then(|m| m.modified()).ok();
+            let place = std::fs::read(self.data_dir.join(PLACE)).ok().filter(|_| when(PLACE) >= when(FILE)).and_then(|b| serde_json::from_slice::<Place>(&b).ok());
             let place = place.filter(|p| p.row == self.playlist.current && self.playlist.current().is_some_and(|e| e.key() == p.key));
             let position = place.map_or(s.position, |p| p.position);
             log::info!("resume: saved place {position:.1}s in track {}", self.playlist.current);

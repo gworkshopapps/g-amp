@@ -177,7 +177,7 @@ fn pause_and_stop_in_the_middle() {
 fn one_that_cannot_be_opened_and_the_one_after() {
     let p = playing();
     let bad = p.fade_to(Input::Later(Box::new(|| anyhow::bail!("gone"))), 0.0, 1.0);
-    let e = p.events().iter().find(|e| matches!(e, Event::Error { .. })).unwrap();
+    let e = std::iter::from_fn(|| p.events().recv_timeout(Duration::from_secs(20)).ok()).find(|e| matches!(e, Event::Error { .. })).unwrap();
     assert!(matches!(e, Event::Error { id, .. } if id == bad));
     let id = p.fade_to(quick(500.0), 0.0, 1.0);
     until(&p, "the one after", |s| s.track == Some(id) && s.position > 1.5);

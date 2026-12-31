@@ -78,7 +78,7 @@ impl App {
                 MediaControlEvent::Seek(SeekDirection::Backward) => self.menu_action("play:back", None),
                 MediaControlEvent::SeekBy(dir, d) => {
                     let s = d.as_secs_f64() * if matches!(dir, SeekDirection::Forward) { 1.0 } else { -1.0 };
-                    self.seek((self.main.elapsed + s).max(0.0));
+                    self.seek_by(s);
                 }
                 MediaControlEvent::SetPosition(MediaPosition(p)) => self.seek(p.as_secs_f64()),
                 MediaControlEvent::SetVolume(v) => self.set_volume(v as f32, false),
@@ -139,11 +139,14 @@ impl App {
 /// beside it.
 // ponytail: local files only; network tracks show none until their sources pass a cover along.
 fn cover(e: &crate::playlist::Entry) -> Option<String> {
+    cover_in(&crate::app::data_dir().join("covers"), e)
+}
+
+fn cover_in(dir: &std::path::Path, e: &crate::playlist::Entry) -> Option<String> {
     use lofty::prelude::*;
     if e.url.is_some() || e.path.as_os_str().is_empty() {
         return None;
     }
-    let dir = crate::app::data_dir().join("covers");
     let name = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -167,9 +170,9 @@ fn cover(e: &crate::playlist::Entry) -> Option<String> {
         Some((pic.data().to_vec(), ext))
     });
     if let Some((data, ext)) = embedded {
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::create_dir_all(dir);
         // ponytail: the folder keeps every cover shown; pruned to the newest 200 here.
-        prune(&dir, 200);
+        prune(dir, 200);
         let p = dir.join(format!("{name}.{ext}"));
         if std::fs::write(&p, data).is_ok() {
             return Some(file_url(&p));
@@ -231,11 +234,11 @@ mod tests {
             let mut t = Tag::new(TagType::Id3v2);
             t.push_picture(Picture::new_unchecked(PictureType::CoverFront, Some(MimeType::Jpeg), None, picture.to_vec()));
             t.save_to_path(&song, WriteOptions::default()).unwrap();
-            let url = super::cover(&crate::playlist::Entry { path: song.clone(), ..Default::default() }).expect("a cover");
+            let url = super::cover_in(&song.with_extension("covers"), &crate::playlist::Entry { path: song.clone(), ..Default::default() }).expect("a cover");
             std::fs::read(url.strip_prefix("file://").unwrap()).unwrap()
         };
         let (one, two) = (shown(b"first"), shown(b"second"));
-        let _ = std::fs::remove_file(&song);
+        let _ = (std::fs::remove_file(&song), std::fs::remove_dir_all(song.with_extension("covers")));
         assert_eq!((one.as_slice(), two.as_slice()), (&b"first"[..], &b"second"[..]));
     }
 }

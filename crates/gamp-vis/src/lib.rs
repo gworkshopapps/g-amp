@@ -278,11 +278,15 @@ impl GDrop {
         if (w, h) == (self.w, self.h) {
             return;
         }
+        // The picture so far, at the new size: dragged bigger, it goes on.
+        let (ow, oh) = (self.w, self.h);
+        let from = |x: usize, y: usize| (y * oh / h) * ow + x * ow / w;
+        let places: Vec<usize> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| from(x, y)).collect();
+        self.buf = places.iter().map(|i| self.buf.get(*i).copied().unwrap_or_default()).collect();
+        self.out = places.iter().map(|i| self.out.get(*i).copied().unwrap_or(0xFF00_0000)).collect();
+        self.tmp = vec![[0.0; 3]; w * h];
         self.w = w;
         self.h = h;
-        self.buf = vec![[0.0; 3]; w * h];
-        self.tmp = vec![[0.0; 3]; w * h];
-        self.out = vec![0xFF00_0000; w * h];
     }
 
     pub fn current(&self) -> usize {
