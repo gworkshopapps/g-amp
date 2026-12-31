@@ -12,6 +12,9 @@ A big check of all of Gamp's code. The most important of what it fixed:
 - Files on a slow or sleeping drive no longer freeze Gamp's windows: covers, File Info, Favorites, skins and presets.
 - Titles in Russian, Greek, Japanese, Korean, Czech and other scripts show in the main window.
 - Playlist: with several songs selected, a click on one selects just that one, so Delete no longer takes them all. A radio station after a song starts. Songs added while shuffling don't bring back the ones already played.
+- Playlist: a click on REM removes the selected songs. Undo no longer takes away songs added since, and Play after Clear no longer starts the old song.
+- Albums and songs whose names begin with dots ("...And Justice for All") are in the library. The library list stays where it is, with your search, when a scan ends or a favorite is removed.
+- Radio stations with an address like .../live.mp3 show their song titles and are connected again after a break.
 - Podcasts and books that come up by themselves go on where you left them.
 - Sound: no crackle from the volume slider and no click from Pause. "Stop after this track" plays the song to its end with a crossfade, too. 5.1 and 7.1 files: the speakers at the back are heard.
 - Recordings and downloads without a length in them, and WAV files from a recorder that lost its power, play and can be moved in.

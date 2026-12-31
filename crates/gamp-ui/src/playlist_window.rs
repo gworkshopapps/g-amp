@@ -29,7 +29,7 @@ impl Menu {
     pub fn items(self) -> &'static [&'static str] {
         match self {
             Menu::Add => &["PLAYLIST_ADD_URL", "PLAYLIST_ADD_DIR", "PLAYLIST_ADD_FILE"],
-            Menu::Remove => &["PLAYLIST_REMOVE_ALL", "PLAYLIST_CROP", "PLAYLIST_REMOVE_SELECTED", "PLAYLIST_REMOVE_MISC"],
+            Menu::Remove => &["PLAYLIST_REMOVE_MISC", "PLAYLIST_REMOVE_ALL", "PLAYLIST_CROP", "PLAYLIST_REMOVE_SELECTED"],
             Menu::Select => &["PLAYLIST_INVERT_SELECTION", "PLAYLIST_SELECT_ZERO", "PLAYLIST_SELECT_ALL"],
             Menu::Misc => &["PLAYLIST_SORT_LIST", "PLAYLIST_FILE_INFO", "PLAYLIST_MISC_OPTIONS"],
             Menu::List => &["PLAYLIST_NEW_LIST", "PLAYLIST_SAVE_LIST", "PLAYLIST_LOAD_LIST"],

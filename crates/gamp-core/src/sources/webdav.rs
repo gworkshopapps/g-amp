@@ -109,7 +109,7 @@ pub async fn browse(acc: &Account, node: &str) -> Result<Listing, ApiError> {
     let items = entries
         .into_iter()
         // (The NAS's own folders, not a song called #1.)
-        .filter(|e| !e.name.starts_with('.') && !(e.dir && crate::library::SKIP_DIRS.contains(&e.name.as_str())))
+        .filter(|e| !crate::library::hidden(&e.name) && !(e.dir && crate::library::SKIP_DIRS.contains(&e.name.as_str())))
         .filter_map(|e| {
             if e.dir {
                 let href = if e.href.ends_with('/') { e.href } else { format!("{}/", e.href) };

@@ -169,3 +169,5 @@ mod fix_tests;
 mod round2_tests;
 #[cfg(all(test, unix))]
 mod fix2_tests;
+#[cfg(test)]
+mod round3_tests;

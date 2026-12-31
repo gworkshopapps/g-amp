@@ -99,7 +99,7 @@ fn expand_in(paths: &[PathBuf], above: &mut Vec<PathBuf>) -> Vec<PathBuf> {
             above.push(real);
             let mut inner: Vec<PathBuf> = std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
             inner.sort_by_key(|p| p.to_string_lossy().to_lowercase());
-            inner.retain(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')));
+            inner.retain(|p| !p.file_name().is_some_and(|n| gamp_core::library::hidden(&n.to_string_lossy())));
             let split: std::collections::HashSet<PathBuf> = inner.iter().filter(|p| is_cue(p)).flat_map(|c| gamp_core::cue::read(c).unwrap_or_default()).map(|t| t.file).collect();
             inner.retain(|p| !split.contains(p));
             out.extend(expand_in(&inner, above));

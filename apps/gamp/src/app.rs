@@ -1160,7 +1160,7 @@ impl App {
         self.main.title = match self.playlist.current() {
             Some(e) => {
                 let len = e.duration.map(|d| format!(" ({})", clock(d))).unwrap_or_default();
-                let on_air = self.station.as_ref().filter(|_| e.live).map(|t| format!(" - {t}")).unwrap_or_default();
+                let on_air = self.station.as_ref().map(|t| format!(" - {t}")).unwrap_or_default();
                 format!("{}. {}{}{}", self.playlist.current + 1, e.display(), on_air, len)
             }
             None => "GAMP".into(),
@@ -1304,7 +1304,8 @@ impl App {
         self.changed(); // (they may have come late, long after the click)
         // Song after song played from the library: each a list of one, which
         // mustn't push out the one somebody put together.
-        if replace && (self.playlist.entries.len() > 1 || self.undo.is_empty()) {
+        // Added to a list, it is a step of its own: undoing an earlier one mustn't take it away.
+        if !replace || self.playlist.entries.len() > 1 || self.undo.is_empty() {
             self.keep_for_undo();
         }
         if replace || self.playlist.entries.is_empty() {
@@ -1543,7 +1544,8 @@ impl App {
             State::Stopped => {
                 if self.playlist.entries.is_empty() {
                     self.pick_files(true);
-                } else if self.player.status().track.is_some() && self.part_start() == 0.0 {
+                } else if self.player.status().track.is_some_and(|t| self.ids.get(&t) == Some(&self.playlist.current)) && self.part_start() == 0.0 {
+                    // (What the engine holds may have left the list since.)
                     // (Stopped, the engine is at the file's start: a part's is elsewhere.)
                     self.player.play();
                 } else {
@@ -1842,7 +1844,8 @@ impl App {
                 self.go(true, true, false);
             }
         }
-        if state == PlayState::Playing && self.playlist.current().is_some_and(|e| e.live) {
+        // (A station at an address like a file's has no length either.)
+        if state == PlayState::Playing && (self.main.duration.is_none() || self.playlist.current().is_some_and(|e| e.live)) {
             let now = gamp_core::sources::icy::title();
             if now.is_some() && now != self.station {
                 self.station = now;
@@ -2584,12 +2587,12 @@ impl App {
             }
             (PlMenu::Add, 1) => self.pick_folder(false),
             (PlMenu::Add, 2) => self.pick_files(false),
-            (PlMenu::Remove, 0) => self.clear_playlist(),
+            (PlMenu::Remove, 1) => self.clear_playlist(),
             // (Nothing picked: nothing to crop to. It used to take every row away.)
-            (PlMenu::Remove, 1) if self.pl.selected.is_empty() => {}
-            (PlMenu::Remove, 1) => self.keep_only(self.pl.selected.clone()),
-            (PlMenu::Remove, 2) => self.remove_selected(),
-            (PlMenu::Remove, 3) => {
+            (PlMenu::Remove, 2) if self.pl.selected.is_empty() => {}
+            (PlMenu::Remove, 2) => self.keep_only(self.pl.selected.clone()),
+            (PlMenu::Remove, 3) => self.remove_selected(),
+            (PlMenu::Remove, 0) => {
                 // Remove files that are gone.
                 let mut files: Vec<PathBuf> = self.playlist.entries.iter().filter(|e| e.url.is_none()).map(|e| e.path.clone()).collect();
                 files.sort();
@@ -2685,7 +2688,7 @@ impl App {
         Some(Entry { title: i.title.clone(), artist: i.artist.clone(), ..e })
     }
 
-    fn keep_for_undo(&mut self) {
+    pub(crate) fn keep_for_undo(&mut self) {
         if !self.playlist.entries.is_empty() {
             self.undo.push((self.playlist.entries.clone(), self.playlist.current));
             // ponytail: ten steps, each a whole copy of the list.
@@ -4260,7 +4263,7 @@ mod tests {
         app.play_index(2);
         settle(&mut app);
         // Cleared.
-        app.pl_menu_action(PlMenu::Remove, 0, None);
+        app.pl_menu_action(PlMenu::Remove, 1, None);
         assert!(app.playlist.entries.is_empty() && app.main.message.as_deref().unwrap().contains("+Z"));
         undo(&mut app);
         assert_eq!((titles(&app), app.playlist.current), (all.clone(), 2));
@@ -4279,7 +4282,7 @@ mod tests {
         assert_eq!(titles(&app), all);
         // CROP with nothing picked changes nothing; REM and the sorting come back.
         app.pl.selected.clear();
-        app.pl_menu_action(PlMenu::Remove, 1, None);
+        app.pl_menu_action(PlMenu::Remove, 2, None);
         assert_eq!(titles(&app), all);
         app.pl.selected = BTreeSet::from([1, 2]);
         app.remove_selected();
@@ -5050,7 +5053,7 @@ mod tests {
         assert_eq!(app.pl.selected, BTreeSet::from([1, 2, 3]));
         assert!(app.pl.running.starts_with("0:06/0:10"), "{}", app.pl.running);
         // REM › SEL removes them.
-        app.pl_menu_action(PlMenu::Remove, 2, None);
+        app.pl_menu_action(PlMenu::Remove, 3, None);
         assert_eq!(app.playlist.entries.len(), 2);
         assert_eq!(app.playlist.entries[1].title, "05 Song 4");
         // MISC › Sort list opens the sort menu; Reverse acts on it.
@@ -5903,3 +5906,6 @@ mod round2b_tests;
 #[cfg(all(test, unix))]
 #[path = "fix2_tests.rs"]
 mod fix2_tests;
+#[cfg(test)]
+#[path = "round3_tests.rs"]
+mod round3_tests;

@@ -94,7 +94,7 @@ pub fn browse(sid: &str, node: &str) -> Result<Listing, ApiError> {
     let (mut dirs, mut files) = (Vec::new(), Vec::new());
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
+        if crate::library::hidden(&name) {
             continue;
         }
         let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };

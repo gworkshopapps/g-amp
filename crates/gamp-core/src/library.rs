@@ -242,13 +242,19 @@ fn read_track(path: &Path, size: u64, mtime: f64) -> (Track, bool) {
     }
 }
 
+/// A file or folder the system hides (.Trashes, ._x.mp3); not an album
+/// called "...And Justice for All".
+pub fn hidden(name: &str) -> bool {
+    name.starts_with('.') && (name == ".." || !name.starts_with(".."))
+}
+
 fn scan(state: &Arc<Mutex<State>>, folders: &[PathBuf]) {
     let mut seen = HashSet::new();
     let mut unread: Vec<PathBuf> = Vec::new();
     for folder in folders {
         let walker = walkdir::WalkDir::new(folder).follow_links(true).into_iter().filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
-            e.depth() == 0 || !(name.starts_with('.') || SKIP_DIRS.contains(&name.as_ref()))
+            e.depth() == 0 || !(hidden(&name) || SKIP_DIRS.contains(&name.as_ref()))
         });
         for entry in walker {
             let entry = match entry {
@@ -351,5 +357,29 @@ mod tests {
         scan(&st, &[b.clone()]);
         assert_eq!(count(), 1);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod dot_tests {
+    use super::*;
+
+    #[test]
+    fn an_album_that_begins_with_dots_is_in_the_library() {
+        let root = std::env::temp_dir().join(format!("gamp-round3-dots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, song) in [("...And Justice for All", "Blackened.mp3"), ("Singles", "...Baby One More Time.mp3"), ("Singles", "Plain.mp3"), (".hidden", "x.mp3")] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join(song), b"x").unwrap();
+        }
+        let st = Arc::new(Mutex::new(State { tracks: HashMap::new(), status: Status::default() }));
+        scan(&st, std::slice::from_ref(&root));
+        let mut found: Vec<String> = st.lock().unwrap().tracks.values().map(|t| t.path.strip_prefix(&root).unwrap().to_string_lossy().into_owned()).collect();
+        found.sort();
+        let errors = st.lock().unwrap().status.errors;
+        let _ = std::fs::remove_dir_all(&root);
+        let has = |s: &str| found.iter().any(|f| f.ends_with(s));
+        assert!(has("Plain.mp3"), "the scan itself works");
+        assert!(has("Blackened.mp3") && has("...Baby One More Time.mp3"), "in the library: {found:?}, errors said: {errors}");
     }
 }

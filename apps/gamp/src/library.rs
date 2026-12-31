@@ -277,8 +277,7 @@ impl App {
                 self.lib.cache.retain(|k, _| !(k.ends_with("favorites") || k.ends_with("subscriptions")));
                 if let Page::List { node, .. } = &self.lib.page {
                     if node == "favorites" || node == "subscriptions" {
-                        let p = self.lib.page.clone();
-                        self.lib_open(p, false);
+                        self.lib_again();
                     }
                 }
             }
@@ -296,8 +295,7 @@ impl App {
                 if !scanning {
                     self.lib.cache.retain(|k, _| !k.starts_with("local"));
                     if matches!(&self.lib.page, Page::List { sid, .. } if sid == "local") {
-                        let p = self.lib.page.clone();
-                        self.lib_open(p, false);
+                        self.lib_again();
                     }
                 }
                 if self.lib.page == Page::Settings {
@@ -474,6 +472,14 @@ impl App {
             }
         }
         self.mark(Kind::Library);
+    }
+
+    /// Asks for the list shown once more: search, order, selection and place stay.
+    fn lib_again(&mut self) {
+        if let (Page::List { sid, node, .. }, Some(b)) = (&self.lib.page, &self.backend) {
+            self.lib.loading = true;
+            b.browse(self.lib.page.key(), sid.clone(), node.clone());
+        }
     }
 
     pub fn lib_show(&mut self) {
@@ -816,6 +822,7 @@ impl App {
             return;
         }
         if enqueue && !self.playlist.entries.is_empty() {
+            self.keep_for_undo();
             self.playlist.append(entries);
             self.sync_playlist();
             self.line_up();

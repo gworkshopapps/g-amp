@@ -141,8 +141,8 @@ impl Places {
 
     /// Heard to the end: its place goes, and it's marked played.
     pub fn finished(&mut self, key: &str) {
-        self.places.remove(key);
-        if self.played.insert(key.to_owned()) {
+        let had = self.places.remove(key).is_some();
+        if self.played.insert(key.to_owned()) || had {
             self.changed = true;
         }
         if self.played.len() > 5000 {

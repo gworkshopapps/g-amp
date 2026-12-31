@@ -840,6 +840,12 @@ pub async fn proxy(name: &str, up: Upstream, incoming: &HeaderMap) -> Result<Res
         return Err(bad_gateway(format!("{name} couldn't play this: {why}")));
     }
     let h = res.headers().clone();
+    let icy_like = h.keys().any(|k| k.as_str().starts_with("icy-"));
+    if !up.live && icy_like && status == StatusCode::OK && !h.contains_key(header::CONTENT_LENGTH) {
+        // A station at an address like .../live.mp3: asked again as one, for its titles and to be connected again.
+        drop(res);
+        return Box::pin(proxy(name, Upstream { live: true, ..up }, incoming)).await;
+    }
     let mut out = Response::builder().status(status);
     let ctype = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
     out = out.header(header::CONTENT_TYPE, fix_type(ctype, &up.url)).header(header::CACHE_CONTROL, "no-store");
@@ -855,7 +861,7 @@ pub async fn proxy(name: &str, up: Upstream, incoming: &HeaderMap) -> Result<Res
     }
     // A real station (they all say icy-something), not a file someone linked to:
     // when it drops, it's connected again (see the app's stream.rs).
-    let station = up.live && h.keys().any(|k| k.as_str().starts_with("icy-"));
+    let station = up.live && icy_like;
     if station {
         out = out.header(STATION, "1");
     }
