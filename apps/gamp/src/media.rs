@@ -233,6 +233,7 @@ mod tests {
         let shown = |picture: &[u8]| {
             let mut t = Tag::new(TagType::Id3v2);
             t.push_picture(Picture::new_unchecked(PictureType::CoverFront, Some(MimeType::Jpeg), None, picture.to_vec()));
+            std::thread::sleep(std::time::Duration::from_millis(30)); // (Linux counts file times in steps)
             t.save_to_path(&song, WriteOptions::default()).unwrap();
             let url = super::cover_in(&song.with_extension("covers"), &crate::playlist::Entry { path: song.clone(), ..Default::default() }).expect("a cover");
             std::fs::read(url.strip_prefix("file://").unwrap()).unwrap()
