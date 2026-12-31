@@ -140,6 +140,7 @@ pub struct App {
     pub stats_id: String,
     pub stats_told: bool,
     pub stats_off: bool,
+    pub stats_words: bool,
     /// The language picked in Options › Language (none: the system's).
     pub lang: Option<String>,
     pub modifiers: ModifiersState,
@@ -262,6 +263,24 @@ pub struct App {
 }
 
 /// Where settings and skins live (the same folder the earlier app used).
+#[derive(Debug, PartialEq)]
+enum Reports {
+    Ask,
+    On,
+    Off,
+}
+
+/// Usage and problem reports: only after a yes. An answer given to buttons
+/// with the wrong words is asked for again, once; until then nothing is sent.
+fn reports(told: bool, off: bool, words: bool) -> Reports {
+    match (told, off) {
+        (true, _) if !words => Reports::Ask,
+        (_, true) => Reports::Off,
+        (true, false) => Reports::On,
+        (false, false) => Reports::Ask,
+    }
+}
+
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("WINAMP_DATA") {
         return PathBuf::from(d);
@@ -344,6 +363,7 @@ impl App {
             stats_id: String::new(),
             stats_told: false,
             stats_off: false,
+            stats_words: false,
             modifiers: ModifiersState::empty(),
             keys: Default::default(),
             mcp_on: false,
@@ -1299,11 +1319,10 @@ impl App {
             let id = self.stats_id.clone();
             std::thread::spawn(move || crate::stats::forget_old(&id));
         }
-        if self.stats_off {
-        } else if !self.stats_told {
-            self.ask(Ask::Stats);
-        } else {
-            self.reports_go();
+        match reports(self.stats_told, self.stats_off, self.stats_words || !cfg!(windows)) {
+            Reports::Ask => self.ask(Ask::Stats),
+            Reports::On => self.reports_go(),
+            Reports::Off => {}
         }
     }
 
@@ -1316,7 +1335,7 @@ impl App {
 
     /// A problem the person saw (English), when reports are on.
     pub(crate) fn problem(&self, message: &str, why: Option<String>) {
-        if self.stats_told && !self.stats_off {
+        if reports(self.stats_told, self.stats_off, self.stats_words || !cfg!(windows)) == Reports::On {
             crate::stats::problem(message, why);
         }
     }
@@ -1369,6 +1388,7 @@ impl App {
             Ask::Stats => {
                 self.stats_told = true;
                 self.stats_off = !a.yes;
+                self.stats_words = true;
                 if a.yes {
                     self.reports_go();
                 }
@@ -3040,6 +3060,7 @@ impl App {
             "stats" => {
                 self.stats_off = !self.stats_off;
                 self.stats_told = true;
+                self.stats_words = true;
             }
             "forget" => self.ask(Ask::Forget),
             "donate:hide" => self.donate_hidden = true,
@@ -4611,6 +4632,19 @@ mod tests {
         std::thread::sleep(Duration::from_secs(4));
         app.save_session();
         println!("E2E {step}: told={} off={}", app.stats_told, app.stats_off);
+    }
+
+    #[test]
+    fn reports_need_a_yes_to_the_right_words() {
+        assert_eq!(reports(false, false, false), Reports::Ask);
+        assert_eq!(reports(false, false, true), Reports::Ask);
+        // Answered OK or Cancel on Windows: asked again.
+        assert_eq!(reports(true, false, false), Reports::Ask);
+        assert_eq!(reports(true, true, false), Reports::Ask);
+        assert_eq!(reports(true, false, true), Reports::On);
+        assert_eq!(reports(true, true, true), Reports::Off);
+        // Turned off without ever being asked (settings written by hand).
+        assert_eq!(reports(false, true, false), Reports::Off);
     }
 
     #[test]

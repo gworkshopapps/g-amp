@@ -36,6 +36,10 @@ sys-locale = "0.3"
 encoding_rs = "0.8"
 sha2 = "0.10"
 
+[target.'cfg(windows)'.dependencies]
+# Questions with their own words on the buttons. Needs the manifest in build.rs.
+rfd = { version = "0.17", features = ["common-controls-v6"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Where the pointer is while a window is dragged (X11).
 x11rb = "0.13"

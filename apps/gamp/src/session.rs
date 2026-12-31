@@ -29,6 +29,8 @@ pub struct Session {
     pub stats_told: bool,
     /// Usage and problem reports turned off.
     pub stats_off: bool,
+    /// Answered with the right words: up to 0.3.59 the buttons said OK and Cancel on Windows.
+    pub stats_words: bool,
     pub volume: f32,
     pub balance: f32,
     pub shuffle: bool,
@@ -161,6 +163,7 @@ impl App {
             stats_id: if crate::stats::old_gone() { String::new() } else { self.stats_id.clone() },
             stats_told: self.stats_told,
             stats_off: self.stats_off,
+            stats_words: self.stats_words,
             volume: self.main.volume,
             balance: self.main.balance,
             shuffle: self.main.shuffle,
@@ -218,6 +221,7 @@ impl App {
         self.stats_id = s.stats_id.clone();
         self.stats_told = s.stats_told;
         self.stats_off = s.stats_off;
+        self.stats_words = s.stats_words;
         self.main.volume = s.volume.clamp(0.0, 1.0);
         self.main.balance = s.balance.clamp(-1.0, 1.0);
         self.eq.volume = self.main.volume;

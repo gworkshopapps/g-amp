@@ -49,7 +49,7 @@ fn urgent(body: &str, ours: &str) -> bool {
 pub fn plain_notes(md: &str) -> String {
     let mut out = String::new();
     for line in md.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("<!--")) {
-        let line = line.trim_start_matches('#').trim().replace("**", "");
+        let line = line.trim_start_matches('#').trim().replace("**", "").replace('`', "");
         let line = match line.strip_prefix("- ") {
             Some(item) => format!("• {item}"),
             None => line,
@@ -714,6 +714,7 @@ mod tests {
             assert!(!urgent(other, "0.3.42"), "{other}");
         }
         assert_eq!(plain_notes(body), "• Fixes.");
+        assert_eq!(plain_notes("- Type `nas.example`."), "• Type nas.example.");
     }
 
     #[test]
