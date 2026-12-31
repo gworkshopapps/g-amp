@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## 0.3.61 (2027-01-02)
+## 0.3.61 (2026-12-31)
 
 A big check of all of Gamp's code. The most important of what it fixed:
 
