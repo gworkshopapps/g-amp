@@ -239,6 +239,10 @@ pub struct App {
     /// The saved session, waiting for the windows to exist.
     pub(crate) session: Option<crate::session::Session>,
     pub(crate) last_save: Instant,
+    /// Counts the skins asked for: the last one wins.
+    skin_asked: u64,
+    /// When everything was last looked through for a change, the row then, and what was written.
+    pub(crate) saved: (Option<Instant>, usize, u64),
     /// Dialogs that are open (Linux: Gamp goes on meanwhile).
     asking: Vec<std::mem::Discriminant<Ask>>,
     /// Work on files, going on beside the windows (see `beside`).
@@ -438,6 +442,8 @@ impl App {
             open_wait: if cfg!(test) { Duration::from_secs(60) } else { OPEN_WAIT },
             session: None,
             last_save: Instant::now(),
+            skin_asked: 0,
+            saved: (None, 0, 0),
             asking: Vec::new(),
             jobs: Vec::new(),
             save_due: None,
@@ -1310,28 +1316,37 @@ impl App {
     }
 
     pub fn load_skin(&mut self, path: Option<PathBuf>) {
-        let result = match &path {
-            None => Ok(if self.modern { Skin::modern_skin() } else { Skin::default_skin() }),
-            // (A backup.zip opened by mistake can be gigabytes.)
-            Some(p) if std::fs::metadata(p).is_ok_and(|m| m.len() > 64 << 20) => Err(anyhow::anyhow!("too big")),
-            Some(p) => std::fs::read(p).map_err(anyhow::Error::from).and_then(|b| Skin::from_wsz(&b, &Skin::default_skin())),
+        self.skin_asked += 1;
+        let Some(p) = path else {
+            self.skin = if self.modern { Skin::modern_skin() } else { Skin::default_skin() };
+            self.skin_path = None;
+            return self.mark_all();
         };
-        match result {
-            Ok(s) => {
-                self.skin = s;
-                // Kept, so it is in the Skins menu next time, and that copy remembered.
-                self.skin_path = path.map(|p| {
-                    let dir = self.data_dir.join("skins");
-                    if p.starts_with(&dir) || p.starts_with(self.data_dir.join(crate::library::MUSEUM_DIR)) {
-                        return p;
-                    }
-                    let name = p.file_name().unwrap_or_default().to_string_lossy();
-                    std::fs::read(&p).ok().and_then(|b| keep(&dir, &name, &b)).unwrap_or(p)
-                });
-                self.mark_all();
+        let (asked, file) = (self.skin_asked, p.clone());
+        let read = move || -> anyhow::Result<(Vec<u8>, Skin)> {
+            // (A backup.zip opened by mistake can be gigabytes.)
+            anyhow::ensure!(std::fs::metadata(&file)?.len() <= 64 << 20, "too big");
+            let b = std::fs::read(&file)?;
+            let s = Skin::from_wsz(&b, &Skin::default_skin())?;
+            Ok((b, s))
+        };
+        self.soon(read, move |app, r| {
+            if app.skin_asked != asked {
+                return; // another was chosen meanwhile
             }
-            Err(e) => self.say_f("NOT A SKIN: {}", &[&e]),
-        }
+            match r {
+                Ok((bytes, s)) => {
+                    app.skin = s;
+                    // Kept, so it is in the Skins menu next time, and that copy remembered.
+                    let dir = app.data_dir.join("skins");
+                    let ours = p.starts_with(&dir) || p.starts_with(app.data_dir.join(crate::library::MUSEUM_DIR));
+                    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    app.skin_path = Some(if ours { p } else { keep(&dir, &name, &bytes).unwrap_or(p) });
+                    app.mark_all();
+                }
+                Err(e) => app.say_f("NOT A SKIN: {}", &[&e]),
+            }
+        });
     }
 
     fn pick_files(&mut self, replace: bool) {
@@ -3035,7 +3050,11 @@ impl App {
     /// Opens a Winamp `.eqf` preset or `.q1` library: its presets are kept
     /// with the saved ones (so they're in the menu) and the first is used.
     fn import_presets(&mut self, path: &std::path::Path) {
-        let presets = std::fs::read(path).map(|b| eqf::parse(&b)).unwrap_or_default();
+        let (file, path) = (path.to_path_buf(), path.to_path_buf());
+        self.soon(move || std::fs::read(file).map(|b| eqf::parse(&b)).unwrap_or_default(), move |app, presets| app.presets_read(&path, presets));
+    }
+
+    fn presets_read(&mut self, path: &std::path::Path, presets: Vec<eqf::Preset>) {
         let Some(first) = presets.first().cloned() else {
             self.say("NOT AN EQUALIZER PRESET FILE");
             return;
@@ -4375,7 +4394,7 @@ mod tests {
         assert!(app.drop.engine.auto);
         app.menu_action("drop:preset:5", None);
         assert_eq!(app.drop.engine.current(), 5);
-        assert!(app.last_save.elapsed().as_secs() > 10, "it's saved at the next tick");
+        assert!(app.save_due.is_some_and(|t| t <= Instant::now()), "it's saved at the next tick");
         assert!(!app.drop.engine.auto);
         app.save_session();
         let mut again = App::new(OutputKind::Null, None).unwrap();
@@ -5765,3 +5784,7 @@ mod review_skin_tests;
 #[cfg(test)]
 #[path = "fix_tests.rs"]
 mod fix_tests;
+
+#[cfg(all(test, unix))]
+#[path = "round2_tests.rs"]
+mod round2_tests;

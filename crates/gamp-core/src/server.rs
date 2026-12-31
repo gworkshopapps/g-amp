@@ -252,17 +252,30 @@ async fn mount(Json(v): Json<Value>) -> Result<StatusCode, ApiError> {
     if !(ok_scheme || unc) || url.chars().any(char::is_control) {
         return Err(err(StatusCode::BAD_REQUEST, "Type an address like smb://diskstation/music"));
     }
-    let status = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(&url).status()
+    let mut c = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
     } else if cfg!(windows) {
-        let path = if unc { url.clone() } else { format!("\\\\{}", url.split_once("://").map(|(_, r)| r).unwrap_or(&url).replace('/', "\\")) };
-        std::process::Command::new("explorer").arg(path).status()
+        std::process::Command::new("explorer")
     } else if cfg!(target_os = "linux") {
-        std::process::Command::new("gio").args(["mount", &url]).status()
+        std::process::Command::new("gio")
     } else {
         return Err(err(StatusCode::NOT_IMPLEMENTED, "Use the Files app to connect to servers on this device"));
     };
-    status.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't connect: {e}")))?;
+    if cfg!(windows) {
+        c.arg(if unc { url.clone() } else { format!("\\\\{}", url.split_once("://").map(|(_, r)| r).unwrap_or(&url).replace('/', "\\")) });
+    } else if cfg!(target_os = "linux") {
+        c.args(["mount", &url]);
+    } else {
+        c.arg(&url);
+    }
+    // On a thread for waiting, and not for long: `gio` answers when the server does, or never.
+    let work = tokio::task::spawn_blocking(move || c.stdin(std::process::Stdio::null()).status());
+    match tokio::time::timeout(std::time::Duration::from_secs(8), work).await {
+        Ok(Ok(Err(e))) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't connect: {e}"))),
+        // (Explorer says 1 when all is well.)
+        Ok(Ok(Ok(s))) if !s.success() && !cfg!(windows) => return Err(err(StatusCode::BAD_GATEWAY, "Couldn't connect. Try it in your file manager first.")),
+        _ => {}
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

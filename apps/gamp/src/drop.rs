@@ -336,7 +336,7 @@ impl App {
 
     /// Keeps a choice at once, not at the next ten-second save.
     fn save_soon(&mut self) {
-        self.last_save = Instant::now().checked_sub(std::time::Duration::from_secs(11)).unwrap_or(self.last_save);
+        self.save_due = Some(Instant::now());
     }
 
     pub fn drop_cycle(&mut self, on: bool) {

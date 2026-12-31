@@ -241,7 +241,7 @@ impl Backend {
 
 /// The local server, over loopback (no Origin header, so it's ours).
 async fn reqwest_json(port: u16, path: &str, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
-    let c = gamp_core::http::client();
+    let c = gamp_core::http::local_client();
     let url = format!("http://127.0.0.1:{port}{path}");
     let req = match body {
         Some(b) => c.post(url).json(&b),

@@ -103,6 +103,17 @@ fn name(k: Kind) -> &'static str {
 
 const FILE: &str = "session.json";
 
+/// The place in the song, written every few seconds; the list, which can be
+/// megabytes, only when it changed.
+const PLACE: &str = "place.json";
+
+#[derive(Serialize, Deserialize)]
+struct Place {
+    row: usize,
+    key: String,
+    position: f64,
+}
+
 /// A window size no larger than any screen, whatever a damaged file says.
 fn sane((w, h): (u32, u32)) -> (u32, u32) {
     (w.min(8192), h.min(8192))
@@ -118,10 +129,14 @@ impl App {
     /// Saves soon after a change, and every ten seconds for the place in the
     /// song: a force quit or a crash loses only a moment.
     pub fn save_tick(&mut self) {
-        if self.save_due.is_some_and(|t| Instant::now() >= t) || self.last_save.elapsed() > Duration::from_secs(10) {
+        let due = self.save_due.is_some_and(|t| Instant::now() >= t);
+        if due || self.last_save.elapsed() > Duration::from_secs(10) {
             self.save_due = None;
             self.last_save = Instant::now();
-            if let Err(e) = self.try_save() {
+            // (Once a minute everything, in case something changed without a word.)
+            let all = due || self.save_failed || self.saved.1 != self.playlist.current || self.saved.0.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+            let done = if all { self.save_changes() } else { self.save_place() };
+            if let Err(e) = done {
                 // Said once: it's tried again every few seconds.
                 if !std::mem::replace(&mut self.save_failed, true) {
                     log::warn!("the session can't be saved: {e}");
@@ -139,7 +154,35 @@ impl App {
         }
     }
 
+    fn save_place(&self) -> std::io::Result<()> {
+        let key = self.playlist.current().map(|e| e.key()).unwrap_or_default();
+        let place = Place { row: self.playlist.current, key, position: self.resume_point() };
+        std::fs::create_dir_all(&self.data_dir)?;
+        gamp_core::store::write_beside(&self.data_dir.join(PLACE), &serde_json::to_vec(&place)?, false)
+    }
+
+    /// Everything, when it isn't what was written last.
+    fn save_changes(&mut self) -> std::io::Result<()> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut s = self.snapshot();
+        let position = std::mem::take(&mut s.position);
+        let mut h = DefaultHasher::new();
+        serde_json::to_vec(&s)?.hash(&mut h);
+        let now = h.finish();
+        if self.saved.0.is_none() || self.saved.2 != now || !self.data_dir.join(FILE).exists() {
+            s.position = position;
+            self.write_all(&s)?;
+        }
+        self.saved = (Some(Instant::now()), self.playlist.current, now);
+        self.save_place()
+    }
+
     fn try_save(&self) -> std::io::Result<()> {
+        self.write_all(&self.snapshot())?;
+        self.save_place()
+    }
+
+    fn snapshot(&self) -> Session {
         let mut windows = HashMap::new();
         for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis] {
             if let Some(w) = self.win(k) {
@@ -148,7 +191,7 @@ impl App {
                 }
             }
         }
-        let s = Session {
+        Session {
             windows,
             units: true,
             double: self.size == 2.0,
@@ -208,7 +251,10 @@ impl App {
             lang: self.lang.clone(),
             keys: self.keys.custom.clone(),
             mcp: self.mcp_on,
-        };
+        }
+    }
+
+    fn write_all(&self, s: &Session) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.data_dir)?;
         gamp_core::store::write_beside(&self.data_dir.join(FILE), &serde_json::to_vec_pretty(&s)?, false)
     }
@@ -292,9 +338,13 @@ impl App {
             self.update_title();
             // Back where you were: the track loaded, paused at its place
             // (the display shows it), and Play goes on from there.
-            log::info!("resume: saved place {:.1}s in track {}", s.position, self.playlist.current);
-            if let Some(e) = self.playlist.current().filter(|_| s.position >= 1.0) {
-                self.resume = Some((self.playlist.current, e.path.clone(), e.url.clone(), s.position));
+            // (Written more often than the list; only for the same song.)
+            let place = std::fs::read(self.data_dir.join(PLACE)).ok().and_then(|b| serde_json::from_slice::<Place>(&b).ok());
+            let place = place.filter(|p| p.row == self.playlist.current && self.playlist.current().is_some_and(|e| e.key() == p.key));
+            let position = place.map_or(s.position, |p| p.position);
+            log::info!("resume: saved place {position:.1}s in track {}", self.playlist.current);
+            if let Some(e) = self.playlist.current().filter(|_| position >= 1.0) {
+                self.resume = Some((self.playlist.current, e.path.clone(), e.url.clone(), position));
                 self.load_current(false);
                 self.reopened = true;
                 self.main.blink_on = true;

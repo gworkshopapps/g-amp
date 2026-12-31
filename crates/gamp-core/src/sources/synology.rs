@@ -470,6 +470,12 @@ pub async fn search(acc: &Account, q: &str) -> Result<Listing, ApiError> {
     Ok(Listing::of(songs(&r["songs"])))
 }
 
+/// A new sign-in: the NAS forgot the session (it was started again, or this
+/// computer slept, when Gamp's clock stands still).
+pub(super) async fn sign_in_again(acc: &Account) -> Result<(), ApiError> {
+    session(acc, true).await.map(drop)
+}
+
 pub async fn media(acc: &Account, id: &str) -> Result<Upstream, ApiError> {
     // The stream URL carries the session; check it is still good first.
     let stale = sessions().lock().await.get(&acc.id).is_none_or(|s| s.at.elapsed() > Duration::from_secs(600));

@@ -777,8 +777,18 @@ pub async fn media(sid: &str, id: &str, sig: &str, headers: &HeaderMap) -> Resul
             let _ = moved_account(&now).await;
             proxy(&now.name, upstream(&now, id).await?, headers).await
         }
+        // Words where the music should be: DSM says so when it forgot the session.
+        Ok(r) if acc.kind == Kind::Synology && words(&r) => {
+            synology::sign_in_again(&acc).await?;
+            let r = proxy(&acc.name, upstream(&acc, id).await?, headers).await?;
+            if words(&r) { Err(bad_gateway(format!("{} couldn't play this", acc.name))) } else { Ok(r) }
+        }
         r => r,
     }
+}
+
+fn words(r: &Response) -> bool {
+    r.headers().get(header::CONTENT_TYPE).and_then(|t| t.to_str().ok()).is_some_and(|t| t.starts_with("application/json") || t.starts_with("text/"))
 }
 
 // ---- the stream proxy ---------------------------------------------------

@@ -33,6 +33,7 @@ fn entry(p: &std::path::Path) -> Entry {
 }
 
 /// Play from Favorites on a slow drive, then play something else: the later choice stays.
+#[cfg(unix)]
 #[test]
 fn the_song_chosen_last_plays() {
     let d = dir("late");

@@ -36,7 +36,7 @@ pub const AUDIO_TYPES: &[(&str, &str)] = &[
 
 /// Folders that NAS boxes and operating systems fill with things that are
 /// not music (Synology's thumbnails and recycle bin among them).
-const SKIP_DIRS: &[&str] = &[
+pub(crate) const SKIP_DIRS: &[&str] = &[
     "@eaDir",
     "#recycle",
     "#snapshot",
@@ -149,7 +149,14 @@ pub async fn rescan() -> Status {
         loop {
             let folders = store::config().await.folders;
             let (st3, scanned) = (st2.clone(), folders.clone());
-            let result = tokio::task::spawn_blocking(move || scan(&st3, &folders)).await;
+            let mut work = tokio::task::spawn_blocking(move || scan(&st3, &folders));
+            // Kept as it goes: a first look through a NAS takes hours, and Gamp may be closed.
+            let result = loop {
+                tokio::select! {
+                    r = &mut work => break r,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(if cfg!(test) { 100 } else { 60_000 })) => persist(&st2).await,
+                }
+            };
             if let Err(e) = result {
                 log::error!("scan failed: {e}");
             }

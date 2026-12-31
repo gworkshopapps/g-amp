@@ -374,13 +374,18 @@ impl App {
             }
             match m {
                 Msg::Checked(Ok(Some(r)), said) => {
-                    self.main.message = Some(gamp_ui::lang::tmf("GAMP {} IS OUT - RIGHT-CLICK › UPDATE", &[&r.version]));
-                    self.message_until = Some(std::time::Instant::now() + Duration::from_secs(8));
+                    // Told, and asked, once for each version.
+                    let before = self.update.as_ref().filter(|u| u.version == r.version);
+                    let (told, asked) = (before.is_some(), before.is_some_and(|u| u.urgent));
+                    if said || !told {
+                        self.main.message = Some(gamp_ui::lang::tmf("GAMP {} IS OUT - RIGHT-CLICK › UPDATE", &[&r.version]));
+                        self.message_until = Some(std::time::Instant::now() + Duration::from_secs(8));
+                    }
                     self.update = Some(r.clone());
                     self.main.update = true;
                     if self.update_now {
                         self.update_install();
-                    } else if said || r.urgent {
+                    } else if said || r.urgent && !asked {
                         self.ask(crate::dialog::Ask::Update(question(&r)));
                     }
                 }
@@ -452,7 +457,8 @@ impl App {
 
     /// Asks again every few hours while Gamp stays open.
     pub fn update_tick(&mut self) {
-        if self.update.is_none() && self.update_checked.elapsed() >= CHECK_EVERY && std::env::var_os("GAMP_NO_UPDATE_CHECK").is_none() {
+        // (Also while one waits: the next may be urgent.)
+        if self.update_checked.elapsed() >= CHECK_EVERY && std::env::var_os("GAMP_NO_UPDATE_CHECK").is_none() {
             self.update_check(false);
         }
     }
@@ -548,6 +554,11 @@ impl App {
                 }
             });
             self.say_f("OPENED GAMP {} IN YOUR SOFTWARE INSTALLER", &[&r.version]);
+            if self.update_now {
+                println!("Opened Gamp {} in your software installer", r.version);
+                std::thread::sleep(Duration::from_secs(1)); // (it is being started)
+                self.quit = true;
+            }
             return;
         };
         match result {
@@ -559,6 +570,7 @@ impl App {
                 self.save_session();
                 self.quit = true;
             }
+            Err(e) if self.update_now => self.update_off(&e),
             Err(e) => self.update_by_hand(&gamp_ui::lang::tmf("UPDATE FAILED ({})", &[&e])),
         }
     }

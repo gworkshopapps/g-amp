@@ -48,7 +48,7 @@ pub struct HttpSource {
 
 fn client() -> reqwest::blocking::Client {
     // No overall timeout: a stream lasts as long as the music.
-    reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(None).build().expect("http client")
+    reqwest::blocking::Client::builder().no_proxy().connect_timeout(Duration::from_secs(15)).timeout(None).build().expect("http client")
 }
 
 impl HttpSource {

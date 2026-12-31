@@ -253,7 +253,7 @@ fn person() -> Option<String> {
 
 fn call_at(port: u16, data: &std::path::Path, cmd: &str, args: Value, mcp: bool) -> Result<Value, Fail> {
     let url = format!("http://{}:{port}/api/remote", gamp_core::server::HOST);
-    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| Fail::No(e.to_string()))?;
+    let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(15)).build().map_err(|e| Fail::No(e.to_string()))?;
     let r: Value = client.post(url).json(&json!({ "cmd": cmd, "args": args, "mcp": mcp, "data": paths::text(data), "user": (data == crate::app::data_dir()).then(person).flatten() })).send().and_then(|r| r.error_for_status()?.json()).map_err(|e| if e.is_connect() { Fail::NotOpen } else { Fail::Strange })?;
     if r["other"] == true {
         return Err(Fail::Strange);
@@ -307,8 +307,17 @@ pub fn hand_over_from(noted: u16, usual: u16, data: &std::path::Path, files: &[P
 
 pub fn hand_over_at(port: u16, data: &std::path::Path, files: &[PathBuf]) -> Open {
     // Nobody on the port: no wait for an answer that won't come.
-    if std::net::TcpListener::bind((gamp_core::server::HOST, port)).is_ok() {
-        return Open::Nobody;
+    match std::net::TcpListener::bind((gamp_core::server::HOST, port)) {
+        Ok(_) => return Open::Nobody,
+        // Windows keeps some for itself (Hyper-V, WSL): nobody is there, and nobody may be.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Open::Strange,
+        Err(_) => {}
+    }
+    // A Gamp's server answers this at once, however busy its windows are.
+    let knock = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build();
+    match knock.map(|c| c.get(format!("http://{}:{port}/", gamp_core::server::HOST)).send()) {
+        Ok(Err(e)) if !e.is_connect() => return Open::Strange,
+        _ => {}
     }
     if files.is_empty() {
         return taken(call_at(port, data, "show", json!({}), false));

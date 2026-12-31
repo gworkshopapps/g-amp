@@ -87,7 +87,9 @@ pub async fn start_server(data: PathBuf, documents: Option<PathBuf>, page: axum:
 /// library along the first time Gamp starts.
 pub fn adopt_old_data(data: &std::path::Path) {
     let Some(old) = data.parent().map(|p| p.join("rocks.winamphub.player")) else { return };
-    if data.exists() || !old.is_dir() {
+    // Given up the last time for want of room: Gamp has made its own folder since.
+    let again = data.with_extension("again");
+    if data.exists() && !again.exists() || !old.is_dir() {
         return;
     }
     /// What can't be copied is passed over, files (the settings) before folders (caches, skins).
@@ -113,10 +115,24 @@ pub fn adopt_old_data(data: &std::path::Path) {
     // Whole or not at all: cut off half way, the next start does it again.
     let new = data.with_extension("new");
     let _ = std::fs::remove_dir_all(&new);
-    if let Err(e) = copy(&old, &new).and_then(|_| std::fs::rename(&new, data)) {
-        log::warn!("couldn't bring over the old settings: {e}");
-        let _ = std::fs::remove_dir_all(&new);
-    }
+    let done = copy(&old, &new).and_then(|_| {
+        if !data.exists() {
+            return std::fs::rename(&new, data);
+        }
+        // What is there since is newer, and stays.
+        for e in std::fs::read_dir(&new)?.flatten().filter(|e| !data.join(e.file_name()).exists()) {
+            std::fs::rename(e.path(), data.join(e.file_name()))?;
+        }
+        Ok(())
+    });
+    let _ = std::fs::remove_dir_all(&new);
+    let _ = match done {
+        Ok(()) => std::fs::remove_file(&again),
+        Err(e) => {
+            log::warn!("couldn't bring over the old settings: {e}");
+            std::fs::write(&again, "")
+        }
+    };
 }
 
 /// The old app's folder too, or the next start would bring it all back.
@@ -132,3 +148,5 @@ mod net_tests;
 mod review_tests;
 #[cfg(test)]
 mod fix_tests;
+#[cfg(all(test, unix))]
+mod round2_tests;

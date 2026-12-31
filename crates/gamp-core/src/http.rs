@@ -141,6 +141,12 @@ pub fn insecure_client() -> &'static reqwest::Client {
     C.get_or_init(|| builder().danger_accept_invalid_certs(true).build().expect("http client"))
 }
 
+/// For Gamp's own server: a proxy for the web doesn't stand before it.
+pub fn local_client() -> &'static reqwest::Client {
+    static C: OnceLock<reqwest::Client> = OnceLock::new();
+    C.get_or_init(|| builder().no_proxy().build().expect("http client"))
+}
+
 /// A request's `Range: bytes=…` against a resource of `size` bytes:
 /// `Ok(None)` for the whole thing, `Err(())` when unsatisfiable.
 pub fn parse_range(header: Option<&str>, size: u64) -> Result<Option<(u64, u64)>, ()> {

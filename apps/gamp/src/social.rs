@@ -21,6 +21,18 @@ pub struct Accounts {
     pub discord: bool,
 }
 
+/// One time through a song.
+struct Play {
+    key: String,
+    /// When it began to play (unix time).
+    since: Option<i64>,
+    /// Seconds heard, and whether they were enough to pass it on.
+    heard: f64,
+    counted: bool,
+    tick: Instant,
+    elapsed: f64,
+}
+
 pub struct Social {
     pub accounts: Accounts,
     file: PathBuf,
@@ -28,7 +40,7 @@ pub struct Social {
     presence: Option<gamp_core::discord::Presence>,
     /// The row being listened to: its key, when it began (unix), seconds
     /// heard, whether it was passed on, and the last tick.
-    now: Option<(String, i64, f64, bool, Instant)>,
+    now: Option<Play>,
     track: Track,
     /// A sign-in on its way (they wait on the network).
     pending: Option<mpsc::Receiver<Outcome>>,
@@ -152,25 +164,31 @@ impl Social {
     pub fn tick(&mut self, e: &Entry, elapsed: f64, duration: Option<f64>, playing: bool) {
         let key = e.key();
         let now = Instant::now();
-        if self.now.as_ref().is_none_or(|n| n.0 != key) {
+        // Another song, or this one from its start again after it counted (Repeat, or the next day).
+        if self.now.as_ref().is_none_or(|n| n.key != key || n.counted && elapsed + 5.0 < n.elapsed && elapsed < 5.0) {
             self.track = Track { artist: e.artist.clone(), title: e.title.clone(), album: String::new(), duration };
-            let unix = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-            self.now = Some((key, unix, 0.0, false, now));
-            // Radio and spoken word aren't scrobbled; a radio title is the station's.
-            if playing && !e.live && !e.spoken {
-                self.scrobbler.now_playing(&self.track);
-            }
+            self.now = Some(Play { key, since: None, heard: 0.0, counted: false, tick: now, elapsed });
         }
         let Some(n) = self.now.as_mut() else { return };
-        if playing {
-            // Seconds actually heard (a seek forward doesn't count).
-            n.2 += now.duration_since(n.4).as_secs_f64().min(1.0);
-        }
-        n.4 = now;
         self.track.duration = duration.or(self.track.duration);
-        if !n.3 && !e.live && !e.spoken && Scrobbler::rule_met(self.track.duration, n.2) {
-            n.3 = true;
-            self.scrobbler.played(&self.track, n.1);
+        // Radio and spoken word aren't scrobbled; a radio title is the station's.
+        let counts = !e.live && !e.spoken;
+        if playing {
+            if n.since.is_none() {
+                // When it began to play, not when it was shown: Gamp opens with last time's song.
+                n.since = Some(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0));
+                n.tick = now;
+                if counts {
+                    self.scrobbler.now_playing(&self.track);
+                }
+            }
+            // Seconds actually heard (a seek forward doesn't count).
+            n.heard += now.duration_since(n.tick).as_secs_f64().min(1.0);
+        }
+        (n.tick, n.elapsed) = (now, elapsed);
+        if let Some(since) = n.since.filter(|_| !n.counted && counts && Scrobbler::rule_met(self.track.duration, n.heard)) {
+            n.counted = true;
+            self.scrobbler.played(&self.track, since);
         }
         if let Some(p) = &self.presence {
             if playing || elapsed > 0.0 {
@@ -215,14 +233,14 @@ mod tests {
         let mut s = Social::new(&dir);
         let e = Entry { path: "/a.mp3".into(), artist: "A".into(), title: "T".into(), duration: Some(60.0), ..Default::default() };
         s.tick(&e, 0.0, Some(60.0), true);
-        s.now.as_mut().unwrap().2 = 31.0;
+        s.now.as_mut().unwrap().heard = 31.0;
         s.tick(&e, 31.0, Some(60.0), true);
-        assert!(s.now.as_ref().unwrap().3, "half heard: scrobbled");
+        assert!(s.now.as_ref().unwrap().counted, "half heard: scrobbled");
         let book = Entry { spoken: true, path: "/b.m4b".into(), ..e.clone() };
         s.tick(&book, 0.0, Some(60.0), true);
-        s.now.as_mut().unwrap().2 = 50.0;
+        s.now.as_mut().unwrap().heard = 50.0;
         s.tick(&book, 50.0, Some(60.0), true);
-        assert!(!s.now.as_ref().unwrap().3, "spoken word isn't scrobbled");
+        assert!(!s.now.as_ref().unwrap().counted, "spoken word isn't scrobbled");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -148,6 +148,10 @@ fn cover(e: &crate::playlist::Entry) -> Option<String> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         e.path.hash(&mut h);
+        // (Another cover put in since: another picture.)
+        if let Ok(m) = std::fs::metadata(&e.path) {
+            (m.len(), m.modified().ok()).hash(&mut h);
+        }
         format!("{:016x}", h.finish())
     };
     for ext in ["jpg", "png"] {
@@ -212,5 +216,26 @@ mod tests {
     fn cover_addresses_are_file_urls() {
         assert_eq!(super::url_from_path(std::path::Path::new("/Users/a b/c#1.jpg")), "file:///Users/a%20b/c%231.jpg");
         assert_eq!(super::url_from_path(std::path::Path::new(r"C:\Music\x.png")), "file:///C:/Music/x.png");
+    }
+
+    /// A better cover put in by another program: Now Playing shows it.
+    #[test]
+    fn a_new_cover_replaces_the_old_one() {
+        use lofty::{config::WriteOptions, picture::{MimeType, Picture, PictureType}, prelude::*, tag::{Tag, TagType}};
+        let song = std::env::temp_dir().join(format!("gamp-cover-{}.wav", std::process::id()));
+        let n = 16000u32;
+        let mut b = [&b"RIFF"[..], &(36 + n).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes(), &8000u32.to_le_bytes(), &16000u32.to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &n.to_le_bytes()].concat();
+        b.resize(44 + n as usize, 0);
+        std::fs::write(&song, b).unwrap();
+        let shown = |picture: &[u8]| {
+            let mut t = Tag::new(TagType::Id3v2);
+            t.push_picture(Picture::new_unchecked(PictureType::CoverFront, Some(MimeType::Jpeg), None, picture.to_vec()));
+            t.save_to_path(&song, WriteOptions::default()).unwrap();
+            let url = super::cover(&crate::playlist::Entry { path: song.clone(), ..Default::default() }).expect("a cover");
+            std::fs::read(url.strip_prefix("file://").unwrap()).unwrap()
+        };
+        let (one, two) = (shown(b"first"), shown(b"second"));
+        let _ = std::fs::remove_file(&song);
+        assert_eq!((one.as_slice(), two.as_slice()), (&b"first"[..], &b"second"[..]));
     }
 }

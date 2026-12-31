@@ -98,7 +98,7 @@ pub fn browse(sid: &str, node: &str) -> Result<Listing, ApiError> {
             continue;
         }
         let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
+        if e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink() && e.path().is_dir()) {
             dirs.push(Item::folder(format!("dir:{path}"), name));
         } else if is_audio(&name) {
             let mut i = Item::track(path.clone(), stem(&name));
