@@ -145,6 +145,9 @@ pub struct Win {
     /// The size the system gives a window that isn't there.
     #[cfg(test)]
     pub screen_px: Option<(u32, u32)>,
+    /// The scale of the screen it would be on.
+    #[cfg(test)]
+    pub screen_scale: Option<f64>,
 }
 
 // Closed windows wait here until the event loop's pass ends (Linux).
@@ -174,7 +177,7 @@ pub fn release_closed() {
 
 impl Win {
     pub fn headless() -> Win {
-        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, refocused: false, ime: false, ime_new: false, shrink: None, #[cfg(test)] screen_px: None }
+        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true, refocused: false, ime: false, ime_new: false, shrink: None, #[cfg(test)] screen_px: None, #[cfg(test)] screen_scale: None }
     }
 
     /// A borderless window `size` logical pixels big at `pos` (desktop units).
@@ -242,6 +245,10 @@ impl Win {
 
     /// Desktop units per logical pixel.
     pub fn scale(&self) -> f64 {
+        #[cfg(test)]
+        if let Some(s) = self.screen_scale {
+            return s;
+        }
         units(self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0))
     }
 

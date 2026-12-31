@@ -152,8 +152,6 @@ fn ogg_lengths() {
             let sk = s.seek(30.0).map_err(|e| e.to_string());
             let after = left(&mut s);
             println!("{name} {how}: length {d:?}, {there:.1} s there, seek to 30 {sk:?} then {after:?}");
-            // Begun in the middle of a programme and cut short: no length, as before, but none made up.
-            if name == "r.ogg" && how != "whole" && d.is_none() { continue }
             if d.is_none_or(|d| (d - there).abs() > 3.0) || sk.is_err() || (after.0 - (there - 30.0)).abs() > 1.0 { bad.push(format!("{name} {how}: length {d:?}, {there:.1} s there, seek to 30 {sk:?} then {:.1} s", after.0)) }
         }
     }

@@ -38,8 +38,10 @@ fn probe() -> &'static Probe {
     })
 }
 
-/// So many damaged frames in a row (some 4 s) are a kind of sound we can't play.
+/// So many damaged frames in a row (some 4 s) are a kind of sound we can't
+/// play; once it has played, a hole in it can be longer (some 90 s).
 const MOST_BAD: u32 = 200;
+const MOST_BAD_LATER: u32 = 4000;
 
 /// Damaged frames passed over since Gamp opened.
 pub static DAMAGED: AtomicU64 = AtomicU64::new(0);
@@ -118,6 +120,8 @@ pub struct Media {
     /// another beginning elsewhere.
     start: f64,
     reopen: Option<Reopen>,
+    /// What its clock says at the start: not 0 in an Ogg recorded from the middle of a programme.
+    begin: f64,
 }
 
 impl Media {
@@ -135,6 +139,10 @@ impl Media {
         }
         self.format = Some(probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())?);
         self.next_stream()
+    }
+
+    fn most_bad(&self) -> u32 {
+        if self.good { MOST_BAD_LATER } else { MOST_BAD }
     }
 
     fn is_mpeg(&mut self) -> bool {
@@ -310,12 +318,6 @@ fn last_page(path: &std::path::Path, rate: u32) -> Option<f64> {
     f.take(256 << 10).read_to_end(&mut end).ok()?;
     let count = |w: &[u8]| w.starts_with(b"OggS\0").then(|| i64::from_le_bytes(w[6..14].try_into().unwrap())).filter(|n| *n > 0);
     let samples = end.windows(14).rev().find_map(count)?;
-    // Recorded from the middle of a programme, its clock doesn't begin at 0, and moving goes by that clock.
-    let mut begin = Vec::new();
-    std::fs::File::open(path).ok()?.take(256 << 10).read_to_end(&mut begin).ok()?;
-    if begin.windows(14).find_map(count)? as f64 / f64::from(rate.max(1)) > 10.0 {
-        return None;
-    }
     Some(samples as f64 / f64::from(rate.max(1))).filter(|d| *d < 1e6)
 }
 
@@ -355,7 +357,7 @@ impl Source {
                 let Source::Media(m) = &mut plain else { return Ok(plain) };
                 if m.info.duration.is_none() && m.reader().format_info().short_name == "ogg" {
                     // Cut short, or a page is damaged: as long as its last whole page says.
-                    if let Some(d) = last_page(&path, m.info.rate) {
+                    if let Some(d) = last_page(&path, m.info.rate).map(|d| d - m.begin).filter(|d| *d > 0.0) {
                         return Source::open(media(Box::new(std::fs::File::open(&path)?), Some(d), false));
                     }
                 }
@@ -426,6 +428,9 @@ impl Source {
                 // MKV/WebM give the length for the whole file only.
                 let media = format.media_info();
                 let exact = exact.or(media.time_base.zip(media.duration).and_then(|(tb, d)| tb.calc_duration(d)).map(|t| t.as_secs_f64()));
+                let ogg = format.format_info().short_name == "ogg";
+                let begin = track.time_base.filter(|_| ogg).and_then(|tb| tb.calc_time(track.start_ts)).map_or(0.0, |t| t.as_secs_f64().max(0.0));
+                let exact = exact.map(|d| d - begin);
                 let (exact, told) = (exact.filter(|d| *d > 0.0), told.filter(|d| *d > 0.0));
                 // A fragmented stream's own length is only its first fragment's.
                 let duration = if fragmented { told.or(exact) } else { exact.or(told) };
@@ -440,7 +445,7 @@ impl Source {
                     kbps,
                     seekable: seekable && duration.is_some(),
                 };
-                Ok(Source::Media(Media { track: id, params, format: Some(format), ext, ended: false, decoder, info, buf: Vec::new(), skip: 0, bad: 0, good: false, gain, start, reopen }))
+                Ok(Source::Media(Media { track: id, params, format: Some(format), ext, ended: false, decoder, info, buf: Vec::new(), skip: 0, bad: 0, good: false, gain, start, reopen, begin }))
             }
         }
     }
@@ -485,7 +490,7 @@ impl Source {
                     }
                     // Half a frame that looks like another kind of header (a radio station
                     // after a new connection): the reader is past it and goes on.
-                    Err(SymError::DecodeError(_) | SymError::Unsupported(_)) if m.bad < MOST_BAD => {
+                    Err(SymError::DecodeError(_) | SymError::Unsupported(_)) if m.bad < m.most_bad() => {
                         DAMAGED.fetch_add(1, Ordering::Relaxed);
                         m.bad += 1;
                         continue;
@@ -511,7 +516,7 @@ impl Source {
                     Err(e @ (SymError::DecodeError(_) | SymError::IoError(_) | SymError::Unsupported(_))) => {
                         DAMAGED.fetch_add(1, Ordering::Relaxed);
                         m.bad += 1;
-                        if m.bad > MOST_BAD && !matches!(e, SymError::DecodeError(_)) {
+                        if m.bad > m.most_bad() && !matches!(e, SymError::DecodeError(_)) {
                             return Err(e.into());
                         }
                         continue;
@@ -600,6 +605,7 @@ impl Source {
                     m.from_the_start()?;
                 }
                 let track = m.track;
+                let secs = secs + m.begin;
                 let at = || SeekTo::Time { time: time(secs), track_id: Some(track) };
                 let mut to = m.reader().seek(SeekMode::Accurate, at());
                 // The MP3 reader stops at junk that looks like a frame header (a tag or

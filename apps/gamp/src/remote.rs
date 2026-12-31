@@ -97,9 +97,6 @@ impl App {
                 let together = a["batch"].as_bool() == Some(true) && self.batch.replace(Instant::now()).is_some_and(|t| t.elapsed() < Duration::from_secs(2));
                 let replace = cmd == "open" && !together;
                 let (urls, files): (Vec<String>, Vec<String>) = items.into_iter().partition(|s| s.starts_with("http://") || s.starts_with("https://"));
-                if let Some(f) = files.iter().find(|f| !paths::path(f).exists()) {
-                    return Err(format!("Not found: {f}"));
-                }
                 let came = !files.is_empty() && self.open_files(files.iter().map(|f| paths::path(f)).collect(), replace);
                 if !urls.is_empty() {
                     let entries: Vec<Entry> = urls.into_iter().map(|url| Self::listed_entry(Listed::Link { title: url.clone(), url, duration: None })).collect();
@@ -188,6 +185,12 @@ fn row(i: usize, e: &Entry, current: bool) -> Value {
     v
 }
 
+/// The first of the files to open that isn't there.
+pub(crate) fn missing(cmd: &str, args: &Value) -> Option<String> {
+    let items = args["items"].as_array().filter(|_| matches!(cmd, "open" | "add"))?;
+    items.iter().filter_map(|s| s.as_str()).filter(|s| !s.starts_with("http://") && !s.starts_with("https://")).find(|f| !paths::path(f).exists()).map(str::to_owned)
+}
+
 /// `POST /api/remote {cmd, args, mcp}` on the local server, answered by the
 /// window thread.
 pub fn route(proxy: Option<EventLoopProxy<UserEvent>>) -> axum::Router {
@@ -199,10 +202,17 @@ pub fn route(proxy: Option<EventLoopProxy<UserEvent>>) -> axum::Router {
                 // Everybody signed in on this computer reaches the port: only the
                 // Gamp with the same data folder is the asker's own.
                 let real = |s: &str| paths::path(s).canonicalize().unwrap_or_else(|_| paths::path(s));
-                if b["data"].as_str().is_some_and(|d| real(d) != real(&paths::text(&gamp_core::store::data_dir()))) {
+                // (Or the same person's: some terminals on Linux name another folder.)
+                let same_person = b["user"].as_str().is_some_and(|u| Some(u) == person().as_deref());
+                if !same_person && b["data"].as_str().is_some_and(|d| real(d) != real(&paths::text(&gamp_core::store::data_dir()))) {
                     return Json(json!({ "other": true, "error": OTHER }));
                 }
                 let Some(p) = proxy else { return Json(json!({ "error": "Gamp isn't ready." })) };
+                // (Looked for here, not by the windows: the drive may sleep.)
+                let (cmd, args) = (b["cmd"].as_str().unwrap_or("").to_owned(), b["args"].clone());
+                if let Ok(Some(f)) = tokio::task::spawn_blocking(move || missing(&cmd, &args)).await {
+                    return Json(json!({ "error": format!("Not found: {f}") }));
+                }
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let ev = UserEvent::Remote { cmd: b["cmd"].as_str().unwrap_or("").to_owned(), args: b["args"].clone(), mcp: b["mcp"].as_bool().unwrap_or(true), reply: tx };
                 if p.send_event(ev).is_err() {
@@ -235,10 +245,16 @@ fn call(cmd: &str, args: Value, mcp: bool) -> Result<Value, Fail> {
     }
 }
 
+/// Who is signed in, when Gamp uses the usual folder of this person.
+fn person() -> Option<String> {
+    let name = || std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok().filter(|n| !n.is_empty());
+    if std::env::var_os("WINAMP_DATA").is_some() { None } else { name() }
+}
+
 fn call_at(port: u16, data: &std::path::Path, cmd: &str, args: Value, mcp: bool) -> Result<Value, Fail> {
     let url = format!("http://{}:{port}/api/remote", gamp_core::server::HOST);
     let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| Fail::No(e.to_string()))?;
-    let r: Value = client.post(url).json(&json!({ "cmd": cmd, "args": args, "mcp": mcp, "data": paths::text(data) })).send().and_then(|r| r.error_for_status()?.json()).map_err(|e| if e.is_connect() { Fail::NotOpen } else { Fail::Strange })?;
+    let r: Value = client.post(url).json(&json!({ "cmd": cmd, "args": args, "mcp": mcp, "data": paths::text(data), "user": (data == crate::app::data_dir()).then(person).flatten() })).send().and_then(|r| r.error_for_status()?.json()).map_err(|e| if e.is_connect() { Fail::NotOpen } else { Fail::Strange })?;
     if r["other"] == true {
         return Err(Fail::Strange);
     }
@@ -276,7 +292,17 @@ pub enum Open {
 /// each other and save over each other's playlist.
 pub fn hand_over(files: &[PathBuf]) -> Open {
     let data = crate::app::data_dir();
-    hand_over_at(gamp_core::open_port(&data), &data, files)
+    hand_over_from(gamp_core::open_port(&data), gamp_core::port(), &data, files)
+}
+
+/// `noted`: where this person's Gamp was the last time; else it is on `usual`,
+/// or somebody else is.
+pub fn hand_over_from(noted: u16, usual: u16, data: &std::path::Path, files: &[PathBuf]) -> Open {
+    match hand_over_at(noted, data, files) {
+        Open::Took => Open::Took,
+        _ if noted != usual => hand_over_at(usual, data, files),
+        other => other,
+    }
 }
 
 pub fn hand_over_at(port: u16, data: &std::path::Path, files: &[PathBuf]) -> Open {

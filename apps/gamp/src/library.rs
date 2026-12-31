@@ -807,10 +807,10 @@ impl App {
                 vec![e]
             })
             .collect() };
-        self.soon(work, move |app, entries| app.lib_sent(entries, enqueue));
+        self.read_for_library(work, enqueue);
     }
 
-    fn lib_sent(&mut self, entries: Vec<Entry>, enqueue: bool) {
+    pub(crate) fn lib_sent(&mut self, entries: Vec<Entry>, enqueue: bool) {
         if entries.is_empty() {
             self.lib.view.status = "Open it to play what's inside.".into();
             return;

@@ -179,6 +179,7 @@ fn docked_windows_stay_together_on_a_screen_of_another_scale() {
     for k in [Kind::Main, Kind::Eq, Kind::Playlist] {
         let w = app.wins.get_mut(&k).unwrap();
         w.frame.set_scale(2);
+        w.screen_scale = Some(2.0);
         app.mark(k);
     }
     for _ in 0..3 {

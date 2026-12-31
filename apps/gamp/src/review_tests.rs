@@ -73,6 +73,7 @@ fn reread_on_a_drive_that_does_not_answer() {
 fn favorites_on_a_drive_that_does_not_answer() {
     let ok = comes_back("fav", |p| {
         let mut a = app();
+        a.open_wait = Duration::from_millis(100);
         a.lib_send(vec![Item::track(format!("file\u{1f}{}", p.display()), "stuck")], true);
     });
     assert!(ok, "Enqueue from Favorites was not back in 20 s: the window thread waits in open() of the song");

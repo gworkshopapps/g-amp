@@ -63,9 +63,20 @@ fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> Opti
 #[cfg(all(unix, not(target_os = "macos")))]
 fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> Option<bool> {
     use std::process::Command;
-    let zenity = Command::new("zenity").args(["--no-markup", "--question", "--title", title, "--text", text, "--ok-label", yes, "--cancel-label", no, "--icon", if warning { "dialog-warning" } else { "dialog-information" }]).output();
+    // (No picture: zenity 3 and 4 call that option by different names, and refuse the other's.)
+    let zenity = Command::new("zenity").args(["--no-markup", "--question", "--title", title, "--text", text, "--ok-label", yes, "--cancel-label", no]).output();
     let kdialog = || Command::new("kdialog").args(["--title", title, "--yes-label", yes, "--no-label", no, if warning { "--warningyesno" } else { "--yesno" }, text]).output();
-    zenity.or_else(|_| kdialog()).map(|o| o.status.success()).map_err(|e| log::warn!("no zenity and no kdialog to ask with: {e}")).ok()
+    // 0 is yes, 1 no or closed; anything else: it couldn't ask.
+    let said = |o: std::io::Result<std::process::Output>| match o.map(|o| o.status.code()) {
+        Ok(Some(0)) => Some(true),
+        Ok(Some(1)) => Some(false),
+        _ => None,
+    };
+    let answer = said(zenity).or_else(|| said(kdialog()));
+    if answer.is_none() {
+        log::warn!("neither zenity nor kdialog could ask");
+    }
+    answer
 }
 
 /// The same as a window of Gamp's own: rfd lets the system show it, where it

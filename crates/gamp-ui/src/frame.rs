@@ -198,8 +198,12 @@ impl Frame {
         let ink = pixel("CHARACTER_69").and_then(|(img, r)| (0..r.width * r.height).map(|i| img.get_pixel(r.x + i % r.width, r.y + i / r.width).0).map(|p| [p[0], p[1], p[2]]).max_by_key(|p| far(*p))).unwrap_or([0, 255, 0]);
         let mut cell = Frame::new_like(self, 5, 6);
         cell.fill(0, 0, 5, 6, argb(ground));
-        let wide = crate::font::measure(&c.to_string(), 6.5, false);
-        crate::font::draw(&mut cell, ((5 - wide) / 2).max(0), 6, &c.to_string(), 6.5, ink, 9, false);
+        // As big as fits: a Щ or a 夜 cut at its edge is another letter.
+        let c = c.to_string();
+        let wide = crate::font::measure(&c, 65.0, false) as f32 / 10.0;
+        let most = if c.starts_with(|c| c >= '\u{2e80}') { 5.4 } else { 6.0 }; // (Japanese and Korean are taller)
+        let px = if wide > 5.0 { most * 5.0 / wide } else { 6.5 };
+        crate::font::draw(&mut cell, ((5.0 - wide) / 2.0).max(0.0) as i32, 6, &c, px, ink, 9, false);
         self.copy_from(&cell, cx, 0, w, 6, dx, dy);
     }
 

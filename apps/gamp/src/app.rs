@@ -76,6 +76,8 @@ pub(crate) struct Opening {
     replace: bool,
     /// Playlist files among them (one can turn out empty).
     lists: bool,
+    /// Sent from the library, not opened.
+    library: bool,
     _wanted: std::sync::Arc<()>,
 }
 const SEEKING: &str = "SEEKING...";
@@ -160,9 +162,9 @@ pub struct App {
     /// The displays, and where the windows docked to the main window sit
     /// from it; kept for a moment after the displays change.
     docked: (Vec<Rect>, Vec<(Kind, i32, i32)>, Option<Instant>),
-    /// How wide the main window was then: on a screen of another scale the
+    /// The scale of the main window's screen then: on one of another scale the
     /// system makes each window bigger or smaller where it stands.
-    docked_w: i32,
+    docked_scale: f64,
     pub(crate) last_click: Option<(Instant, Kind, i32, i32)>,
     pub(crate) marquee_at: Instant,
     /// What the display showed last tick, to scroll a new text from its start.
@@ -390,7 +392,7 @@ impl App {
             drag: None,
             resize: None,
             docked: Default::default(),
-            docked_w: 0,
+            docked_scale: 0.0,
             last_click: None,
             marquee_at: Instant::now(),
             shown: String::new(),
@@ -791,14 +793,14 @@ impl App {
         }
         self.docked.0 = screens;
         let Some(m) = self.rect(Kind::Main) else { return };
-        let was = std::mem::replace(&mut self.docked_w, m.w);
-        if was != 0 && was != m.w {
-            let by = |d: i32| (f64::from(d) * f64::from(m.w) / f64::from(was)).round() as i32;
-            for (k, dx, dy) in self.docked.1.clone() {
-                if let Some(w) = self.wins.get_mut(&k) {
-                    w.move_to(m.x + by(dx), m.y + by(dy));
-                }
+        let scale = self.win(Kind::Main).map_or(1.0, Win::scale);
+        let was = std::mem::replace(&mut self.docked_scale, scale);
+        if was != 0.0 && was != scale {
+            for (_, dx, dy) in &mut self.docked.1 {
+                (*dx, *dy) = ((f64::from(*dx) * scale / was).round() as i32, (f64::from(*dy) * scale / was).round() as i32);
             }
+            // Kept there until the new sizes have come.
+            self.docked.2 = Some(Instant::now() + Duration::from_secs(2));
         }
         if self.docked.2.is_some_and(|t| Instant::now() < t) {
             for (k, dx, dy) in self.docked.1.clone() {
@@ -927,7 +929,6 @@ impl App {
         if self.window_lost() {
             self.gather();
         }
-        self.docked_w = 0; // done here
         self.mark_all();
     }
 
@@ -1173,10 +1174,29 @@ impl App {
         match ready {
             Ok(entries) => self.opened(entries, replace, lists),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                self.opening.push_back(Opening { rx, replace, lists, _wanted: wanted });
+                self.opening.push_back(Opening { rx, replace, lists, library: false, _wanted: wanted });
                 true
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
+        }
+    }
+
+    /// Songs from the library that are read from their files first: in the same
+    /// queue as opened files, so what was chosen last wins.
+    pub(crate) fn read_for_library(&mut self, work: impl FnOnce() -> Vec<Entry> + Send + 'static, enqueue: bool) {
+        if !enqueue {
+            self.opening.clear();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+            crate::backend::wake();
+        });
+        let ready = if self.opening.is_empty() { rx.recv_timeout(self.open_wait) } else { Err(std::sync::mpsc::RecvTimeoutError::Timeout) };
+        match ready {
+            Ok(entries) => self.lib_sent(entries, enqueue),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => self.opening.push_back(Opening { rx, replace: !enqueue, lists: false, library: true, _wanted: Default::default() }),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
         }
     }
 
@@ -1184,13 +1204,17 @@ impl App {
     fn open_poll(&mut self) {
         use std::sync::mpsc::TryRecvError;
         while let Some(o) = self.opening.front() {
-            let (entries, replace, lists) = match o.rx.try_recv() {
-                Ok(entries) => (entries, o.replace, o.lists),
+            let (entries, replace, lists, library) = match o.rx.try_recv() {
+                Ok(entries) => (entries, o.replace, o.lists, o.library),
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => (Vec::new(), false, false),
+                Err(TryRecvError::Disconnected) => (Vec::new(), false, false, false),
             };
             self.opening.pop_front();
-            self.opened(entries, replace, lists);
+            if library {
+                self.lib_sent(entries, !replace);
+            } else {
+                self.opened(entries, replace, lists);
+            }
         }
         let shown = self.main.message.as_deref() == Some(tm(LOADING));
         if !self.opening.is_empty() && self.main.message.is_none() {
@@ -1221,7 +1245,7 @@ impl App {
             // After the files opened before them.
             let (tx, rx) = std::sync::mpsc::channel();
             let _ = tx.send(entries);
-            return self.opening.push_back(Opening { rx, replace, lists: false, _wanted: Default::default() });
+            return self.opening.push_back(Opening { rx, replace, lists: false, library: false, _wanted: Default::default() });
         }
         self.place_entries(entries, replace);
     }
@@ -2001,7 +2025,7 @@ impl App {
 
     pub fn busy(&self) -> bool {
         // An update on its way, or a stream being connected: nobody has to touch Gamp for it to go on.
-        !self.opening.is_empty() || self.update_coming || self.main.message.as_ref().is_some_and(|m| m.starts_with(tm(CONNECTING))) || self.save_due.is_some() || self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some()
+        !self.opening.is_empty() || !self.jobs.is_empty() || self.message_until.is_some() || self.update_coming || self.main.message.as_ref().is_some_and(|m| m.starts_with(tm(CONNECTING))) || self.save_due.is_some() || self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some()
     }
 
     // ---- pointer --------------------------------------------------------
@@ -3966,7 +3990,10 @@ mod tests {
             settle(&mut app);
             assert_eq!(app.player.status().state, State::Playing);
         }
-        assert!(app.remote("open", &serde_json::json!({ "items": ["/no/such/file.mp3"] }), false).is_err());
+        let there = std::env::current_exe().unwrap();
+        let gone = |items: serde_json::Value| crate::remote::missing("open", &serde_json::json!({ "items": items }));
+        assert_eq!(gone(serde_json::json!([there, "https://x/a.mp3", "/no/such/file.mp3"])).as_deref(), Some("/no/such/file.mp3"));
+        assert_eq!(gone(serde_json::json!([there, "https://x/a.mp3"])), None);
         assert_eq!(app.remote("skin", &serde_json::json!({ "name": "classic" }), false).unwrap()["skin"], "GAMP Classic");
         // Several files opened together come from a Gamp each, one after another.
         for (i, n) in [1, 2, 1].into_iter().enumerate() {
@@ -5734,3 +5761,7 @@ mod tests {
 #[cfg(test)]
 #[path = "review_skin_tests.rs"]
 mod review_skin_tests;
+
+#[cfg(test)]
+#[path = "fix_tests.rs"]
+mod fix_tests;

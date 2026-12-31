@@ -26,8 +26,12 @@ pub struct InfoState {
     pub focus: Option<usize>,
     /// Counts what was shown: a file read late doesn't fill in another's box.
     pub shown: u64,
-    /// Tags on their way to a file.
+    /// The file shown (its fields may still be on their way).
+    pub file: Option<PathBuf>,
+    /// Tags on their way to a file, and those that follow (the newest for each file).
     pub saving: usize,
+    pub writing: Option<PathBuf>,
+    pub next: Vec<(PathBuf, Vec<String>, u64)>,
 }
 
 /// The editable tags, format rows and length for a file, from the file.
@@ -108,7 +112,11 @@ fn save_tags(path: &std::path::Path, tags: &[String]) -> Result<(), String> {
     // (A year and a track number are numbers, or nothing.)
     let number = |i: usize, t: &str| match i {
         // A whole date typed there: its year.
-        tagedit::YEAR => t.split(|c: char| !c.is_ascii_digit()).filter(|n| n.len() == 4).chain([t]).find_map(|n| n.parse::<u32>().ok()).map(|y| y.to_string()).unwrap_or_default(),
+        tagedit::YEAR => t.split(|c: char| !c.is_ascii_digit()).filter_map(|n| match n.len() {
+            4 => Some(n),
+            8 => n.get(..4), // 20010504
+            _ => None,
+        }).chain([t]).find_map(|n| n.parse::<u32>().ok()).map(|y| y.to_string()).unwrap_or_default(),
         tagedit::TRACK => tagedit::track_text(t),
         _ => t.to_owned(),
     };
@@ -268,6 +276,7 @@ impl App {
         self.info.path = None;
         self.info.focus = None;
         self.info.shown += 1;
+        self.info.file = e.url.is_none().then(|| e.path.clone());
         let (mut rows, duration, place) = match &e.url {
             None => {
                 v.status = "Loading…".into();
@@ -312,12 +321,10 @@ impl App {
         v.focused = true;
         self.info.open = true;
         if e.url.is_none() {
-            let (song, shown) = (e.clone(), self.info.shown);
-            self.soon(move || file_info(&song), move |app, got| {
-                if app.info.shown == shown {
-                    app.info_fill(e.path, got);
-                }
-            });
+            // (While it is being written: read when that is done, or the box would show the old tags.)
+            if !self.info_pending(&e.path) {
+                self.info_read(e);
+            }
         }
         // Tall enough for everything, wrapped.
         self.resize_window(Kind::Info);
@@ -328,6 +335,20 @@ impl App {
             }
         }
         self.mark(Kind::Info);
+    }
+
+    /// Whether tags for this file are being written, or wait for that.
+    fn info_pending(&self, path: &std::path::Path) -> bool {
+        self.info.writing.as_deref() == Some(path) || self.info.next.iter().any(|n| n.0 == path)
+    }
+
+    fn info_read(&mut self, e: Entry) {
+        let (song, shown) = (e.clone(), self.info.shown);
+        self.soon(move || file_info(&song), move |app, got| {
+            if app.info.shown == shown {
+                app.info_fill(e.path, got);
+            }
+        });
     }
 
     /// The file's own tags have been read: they can be changed now.
@@ -367,17 +388,29 @@ impl App {
     pub(crate) fn info_save(&mut self) {
         let Some(path) = self.info.path.clone() else { return };
         let tags: Vec<String> = self.info.view.fields.iter().map(|(_, f)| f.value.clone()).collect();
-        if self.info.saving > 0 {
-            return; // one at a time
-        }
-        self.info.saving += 1;
+        let shown = self.info.shown;
         self.info.view.status = "Saving…".into();
-        let (file, typed, shown) = (path.clone(), tags.clone(), self.info.shown);
+        self.mark(Kind::Info);
+        if self.info.saving > 0 {
+            // One at a time; what was typed since follows.
+            self.info.next.retain(|n| n.0 != path);
+            self.info.next.push((path, tags, shown));
+            return;
+        }
+        self.info_write(path, tags, shown);
+    }
+
+    fn info_write(&mut self, path: PathBuf, tags: Vec<String>, shown: u64) {
+        self.info.saving = 1;
+        self.info.writing = Some(path.clone());
+        let (file, typed) = (path.clone(), tags.clone());
         // (A long recording is copied and compared: seconds.)
         use lofty::file::TaggedFileExt;
-        let work = move || save_tags(&file, &tags).map(|()| (Entry::read(&file), gamp_core::library::read_tags(&file).ok().and_then(|f| f.primary_tag().map(self::shown))));
+        let save = move || save_tags(&file, &tags).map(|()| (Entry::read(&file), gamp_core::library::read_tags(&file).ok().and_then(|f| f.primary_tag().map(self::shown))));
+        // (A song so damaged that reading it ends the thread is an error like any other.)
+        let work = move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(save)).unwrap_or_else(|_| Err("the file is damaged".into()));
         self.soon(work, move |app, saved| {
-            app.info.saving -= 1;
+            (app.info.saving, app.info.writing) = (0, None);
             let status = match saved {
                 Ok((fresh, now)) => {
                     // (By the file: the list may have been sorted since. A part has its own name.)
@@ -399,14 +432,26 @@ impl App {
                 }
                 Err(e) => gamp_ui::lang::tf("Can't save: {}", &[&e]),
             };
-            if app.info.shown == shown {
+            if app.info_pending(&path) {
+                // (Its next tags are waiting: said when they are in.)
+            } else if app.info.shown == shown {
                 app.info.view.status = status;
-            } else if status != "Saved" {
-                app.say(&status);
+            } else {
+                if status != "Saved" {
+                    app.say(&status);
+                }
+                // Opened again meanwhile: now it can be read.
+                if app.info.open && app.info.path.is_none() && app.info.file.as_ref() == Some(&path) {
+                    let song = app.playlist.entries.iter().find(|e| e.url.is_none() && e.path == path).cloned();
+                    app.info_read(song.unwrap_or(Entry { path, ..Default::default() }));
+                }
             }
             app.mark(Kind::Info);
+            if !app.info.next.is_empty() {
+                let (path, tags, shown) = app.info.next.remove(0);
+                app.info_write(path, tags, shown);
+            }
         });
-        self.mark(Kind::Info);
     }
 
     /// Closing Gamp right after Save: the file gets its tags first.

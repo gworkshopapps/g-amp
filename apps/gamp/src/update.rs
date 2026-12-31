@@ -408,16 +408,24 @@ impl App {
                     self.message_until = Some(std::time::Instant::now() + Duration::from_secs(60));
                 }
                 Msg::Ready(file, r) => self.update_apply(&file, &r),
+                Msg::Failed(e) if self.update_now => self.update_off(&e),
                 Msg::Failed(e) => self.update_by_hand(&gamp_ui::lang::tmf("UPDATE FAILED ({})", &[&e])),
                 // Not the download page: the same file is on it.
                 Msg::NoInstaller => {
                     let v = self.update.as_ref().map(|r| r.version.clone()).unwrap_or_default();
                     self.update_by_hand(&gamp_ui::lang::tmf("GAMP {} DIDN'T INSTALL", &[&v]));
                 }
+                Msg::Refused if self.update_now => self.update_off("it isn't signed by Gamp's maker"),
                 Msg::Refused => self.say("UPDATE NOT INSTALLED: IT ISN'T SIGNED BY GAMP'S MAKER"),
             }
             self.mark(crate::app::Kind::Main);
         }
+    }
+
+    /// `gamp --update` didn't work: said in the terminal, and no second Gamp stays open.
+    fn update_off(&mut self, why: &str) {
+        eprintln!("The update wasn't installed: {why}");
+        self.quit = true;
     }
 
     /// The automatic update didn't work: open the download page instead.
