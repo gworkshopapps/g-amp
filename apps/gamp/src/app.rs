@@ -1306,6 +1306,8 @@ impl App {
             if !self.asking.contains(&kind) {
                 self.asking.push(kind);
                 std::thread::spawn(move || proxy.send_event(crate::backend::UserEvent::Dialog(crate::dialog::run(ask, &data))));
+                #[cfg(windows)]
+                self.question_later();
             }
             return;
         }
@@ -3483,6 +3485,21 @@ impl App {
         }
     }
 
+    /// The open question comes in front of Gamp's windows again, a moment
+    /// after them: winit only asks Windows to move them, and that comes later.
+    #[cfg(windows)]
+    fn question_later(&self) {
+        if !self.asking.is_empty() {
+            let on_top = self.on_top;
+            std::thread::spawn(move || {
+                for wait in [60, 250] {
+                    std::thread::sleep(Duration::from_millis(wait));
+                    crate::dialog::question_front(on_top);
+                }
+            });
+        }
+    }
+
     /// Like Winamp, the windows move as a group: clicking one brings every
     /// open window in front of other programs, the clicked one on top.
     fn raise_all(&self, top: Kind) {
@@ -3493,9 +3510,7 @@ impl App {
             }
         }
         #[cfg(windows)]
-        if !self.asking.is_empty() {
-            crate::dialog::question_front(self.on_top);
-        }
+        self.question_later();
     }
 
     pub fn dropped(&mut self, k: Kind, path: PathBuf) {
