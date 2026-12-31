@@ -19,7 +19,7 @@ A big check of all of Gamp's code. The most important of what it fixed:
 - Shuffle: taking a song off the list no longer brings back the ones already played.
 - Local Media: albums on two discs are in order (Gamp reads your library once more for that), and a song that couldn't be read once gets its name at the next scan.
 - File Info: songs from Local Media can be edited. Changing the artist of an Ogg or Opus song keeps its other artists. The comment of songs from iTunes is the real one.
-- Minimizing takes only the open windows, and they come back together. Menus at the right edge of the screen no longer cover each other.
+- The minimize button works on a Mac (it did nothing). It takes only the open windows, and they come back together. Menus at the right edge of the screen no longer cover each other.
 - Sound: no crackle from the volume slider and no click from Pause. "Stop after this track" plays the song to its end with a crossfade, too. 5.1 and 7.1 files: the speakers at the back are heard.
 - Recordings and downloads without a length in them, and WAV files from a recorder that lost its power, play and can be moved in.
 - G-Drop: the picture isn't stretched in full screen, and its button for that can be seen on every screen.

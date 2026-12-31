@@ -87,6 +87,7 @@ impl ApplicationHandler<UserEvent> for Shell {
             UserEvent::Reopen => {
                 for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis] {
                     if let Some(w) = self.app.win(k).filter(|w| w.visible).and_then(|w| w.window.as_ref()) {
+                        w.set_minimized(false);
                         win::order_front(w, self.app.on_top);
                     }
                 }

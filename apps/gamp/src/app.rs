@@ -3733,7 +3733,8 @@ impl App {
         // One of the minimized windows is back: the others come along. (Not while they
         // go: the focus passes from one to the next.)
         let back = |w: &Win| w.window.as_ref().is_some_and(|w| w.is_minimized() != Some(true));
-        if focused && self.minimized.is_some_and(|t| t.elapsed() > Duration::from_secs(1)) && self.win(k).is_some_and(back) {
+        let going = self.minimized.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+        if focused && self.minimized.is_some() && !going && self.win(k).is_some_and(back) {
             self.minimized = None;
             for w in self.wins.iter().filter(|(o, w)| **o != k && w.visible).filter_map(|(_, w)| w.window.as_ref()) {
                 w.set_minimized(false);
@@ -3762,7 +3763,8 @@ impl App {
                 return;
             }
         }
-        if focused {
+        // (Raised while they are minimized, a Mac brings them all back.)
+        if focused && !going {
             self.raise_all(k);
         }
         if let Some(w) = self.win_mut(k) {
