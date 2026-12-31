@@ -122,6 +122,7 @@ fn the_left_speaker_stays_left() {
             let (l, r) = (level(&l[m.clone()], 440.0, rate as f32), level(&r[m], 440.0, rate as f32));
             println!("{file} speaker {ch}: left {l:.2} right {r:.2}");
             if ch == 0 && !(l > 0.3 && r < 0.05) || ch == 1 && !(r > 0.3 && l < 0.05) { bad.push(format!("{file} speaker {ch}: {l:.2} {r:.2}")); }
+            if n == 6 && ch == 4 && !(l > 0.2 && r < 0.05) || n == 6 && ch == 5 && !(r > 0.2 && l < 0.05) { bad.push(format!("{file} back, speaker {ch}: {l:.2} {r:.2}")); }
             if n == 4 && ch == 2 && r > 0.05 { bad.push(format!("{file} back left: {l:.2} {r:.2}")); }
         }
     }

@@ -107,8 +107,11 @@ pub fn question_front(on_top: bool) {
         let mut process = 0;
         unsafe { GetWindowThreadProcessId(w, &mut process) };
         if process == std::process::id() {
-            let after = if on_top { -1isize } else { 0 } as *mut c_void; // HWND_TOPMOST, HWND_TOP
-            unsafe { SetWindowPos(w, after, 0, 0, 0, 0, NOSIZE_NOMOVE_NOACTIVATE) };
+            // Topmost and back (HWND_TOPMOST, HWND_NOTOPMOST): asked to put it on
+            // top, Windows does nothing while another thread's window is active.
+            for after in [-1isize, -2].into_iter().take(if on_top { 1 } else { 2 }) {
+                unsafe { SetWindowPos(w, after as *mut c_void, 0, 0, 0, 0, NOSIZE_NOMOVE_NOACTIVATE) };
+            }
         }
     }
 }

@@ -731,11 +731,22 @@ pub fn to_stereo(samples: &[f32], channels: usize, out: &mut Vec<f32>) {
         // Front and back, left and right.
         4 => out.extend(samples.chunks_exact(4).flat_map(|f| [f[0] + f[2] * 0.7071, f[1] + f[3] * 0.7071])),
         n => {
-            // L, R, and a share of the centre.
+            // L, R, and a share of the centre and of the speakers at the back and
+            // sides, which come in pairs (after the bass one, where there is one).
+            let pairs = match n {
+                5 => 3,
+                7 => 5, // (one at the back, in the middle, before them)
+                _ => 4,
+            };
             for f in samples.chunks_exact(n) {
-                let c = f[2] * 0.7071;
-                out.push(f[0] + c);
-                out.push(f[1] + c);
+                let middle = f[2] + if n == 7 { f[4] } else { 0.0 };
+                let (mut l, mut r) = (middle, middle);
+                for p in f.get(pairs..).unwrap_or_default().chunks_exact(2) {
+                    l += p[0];
+                    r += p[1];
+                }
+                out.push(f[0] + l * 0.7071);
+                out.push(f[1] + r * 0.7071);
             }
         }
     }
