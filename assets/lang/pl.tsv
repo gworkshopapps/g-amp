@@ -381,7 +381,7 @@ Turn off	Wyłącz
 Help improve Gamp: send usage and problem reports	Pomóż ulepszać Gamp: wysyłaj raporty użycia i problemów
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gamp zapomni wszystko na tym komputerze: ustawienia, logowania, playlisty i skórki, a potem się zamknie. Tego nie da się cofnąć.
 Gamp can't save your settings	Gamp nie może zapisać ustawień
-If Gamp closes now, it forgets what changed in your settings and playlist since it last could save them. The disk may be full, or Gamp may not be allowed to write in its own folder.	Jeśli Gamp zamknie się teraz, zapomni, co zmieniło się w ustawieniach i na playliście od ostatniego zapisu. Dysk może być pełny albo Gamp nie ma prawa zapisu we własnym folderze.
+When Gamp closes, what changed in your settings and playlist since the last save is lost. The disk may be full, or Gamp may not be allowed to write in its own folder.	Gdy Gamp się zamknie, przepadnie to, co zmieniło się w ustawieniach i na playliście od ostatniego zapisu. Dysk może być pełny albo Gamp może nie mieć uprawnień do zapisu we własnym folderze.
 Close anyway	Zamknij mimo to
 Keep Gamp open	Zostaw Gamp otwarty
 ListenBrainz: {}	ListenBrainz: {}

@@ -381,7 +381,7 @@ Turn off	Desligar
 Help improve Gamp: send usage and problem reports	Ajude a melhorar o Gamp: enviar relatórios de uso e de problemas
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	O Gamp vai esquecer tudo neste computador: configurações, logins, playlists e skins, e depois fechar. Isso não pode ser desfeito.
 Gamp can't save your settings	O Gamp não consegue salvar suas configurações
-If Gamp closes now, it forgets what changed in your settings and playlist since it last could save them. The disk may be full, or Gamp may not be allowed to write in its own folder.	Se o Gamp fechar agora, vai esquecer o que mudou nas configurações e na playlist desde a última vez que conseguiu salvar. O disco pode estar cheio, ou o Gamp pode não ter permissão para gravar na própria pasta.
+When Gamp closes, what changed in your settings and playlist since the last save is lost. The disk may be full, or Gamp may not be allowed to write in its own folder.	Quando o Gamp fecha, o que mudou nas configurações e na playlist desde a última vez que foram salvas se perde. O disco pode estar cheio, ou o Gamp pode não ter permissão para gravar na própria pasta.
 Close anyway	Fechar mesmo assim
 Keep Gamp open	Manter o Gamp aberto
 ListenBrainz: {}	ListenBrainz: {}

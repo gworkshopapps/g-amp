@@ -538,7 +538,13 @@ impl App {
 
     /// Hands over to a small script that swaps the app once Gamp has
     /// quit, then starts the new one.
-    fn update_apply(&mut self, file: &Path, r: &Release) {
+    pub(crate) fn update_apply(&mut self, file: &Path, r: &Release) {
+        // Gamp closes for it: not while that would lose what can't be saved.
+        // Before the script starts, which waits for Gamp to close.
+        if let Err(e) = self.try_save().or_else(|e| if self.update_now { Ok(()) } else { Err(e) }) {
+            let _ = file.parent().map(std::fs::remove_dir_all);
+            return self.cant_save("session", &e);
+        }
         let result: Result<(), String> = if cfg!(target_os = "macos") {
             match this_bundle() {
                 None => Err("run Gamp from its .app to update it".into()),

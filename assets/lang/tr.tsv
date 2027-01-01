@@ -375,13 +375,13 @@ Delete my data	Verilerimi sil
 Delete	Sil
 Usage and problem reports	Kullanım ve sorun raporları
 To make Gamp better, it counts each time it opens (with its version, your system and language) and sends a short report when something goes wrong: the error message, Gamp's version and your system. Never your music, file names, accounts or addresses, and nothing that says who sent it. Problem reports are kept for 30 days.	Daha iyi olmak için Gamp her açılışı sayar (sürümü, sisteminiz ve dilinizle) ve bir şey ters gittiğinde kısa bir rapor gönderir: hata mesajı, Gamp sürümü ve sisteminiz. Müziğiniz, dosya adlarınız, hesaplarınız veya adresleriniz asla gönderilmez; kimin gönderdiğini söyleyen hiçbir şey de. Sorun raporları 30 gün saklanır.
-Options › Help improve Gamp: send usage and problem reports turns this off, and Options › Delete my data… erases what Gamp keeps on this computer.	Seçenekler › Gamp uygulamasını geliştirmeye yardım et: kullanım ve sorun raporları gönder bunu kapatır, Seçenekler › Verilerimi sil… Gamp'ın bu bilgisayarda tuttuklarını siler.
+Options › Help improve Gamp: send usage and problem reports turns this off, and Options › Delete my data… erases what Gamp keeps on this computer.	Seçenekler › Gamp uygulamasını geliştirmeye yardım et: kullanım ve sorun raporları gönder bunu kapatır, Seçenekler › Verilerimi sil… Gamp'in bu bilgisayarda tuttuklarını siler.
 Got it	Anladım
 Turn off	Kapat
 Help improve Gamp: send usage and problem reports	Gamp uygulamasını geliştirmeye yardım et: kullanım ve sorun raporları gönder
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gamp bu bilgisayardaki her şeyi unutacak: ayarlar, oturumlar, çalma listeleri ve kaplamalar, sonra kapanacak. Bu geri alınamaz.
 Gamp can't save your settings	Gamp ayarlarınızı kaydedemiyor
-If Gamp closes now, it forgets what changed in your settings and playlist since it last could save them. The disk may be full, or Gamp may not be allowed to write in its own folder.	Gamp şimdi kapanırsa, son kayıttan bu yana ayarlarınızda ve çalma listenizde değişenleri unutur. Disk dolu olabilir ya da Gamp'ın kendi klasörüne yazma izni olmayabilir.
+When Gamp closes, what changed in your settings and playlist since the last save is lost. The disk may be full, or Gamp may not be allowed to write in its own folder.	Gamp kapandığında, son kayıttan bu yana ayarlarınızda ve çalma listenizde yapılan değişiklikler kaybolur. Disk dolu olabilir ya da Gamp'in kendi klasörüne yazma izni olmayabilir.
 Close anyway	Yine de kapat
 Keep Gamp open	Gamp açık kalsın
 ListenBrainz: {}	ListenBrainz: {}

@@ -380,8 +380,8 @@ Got it	了解
 Turn off	オフにする
 Help improve Gamp: send usage and problem reports	Gamp の改善に協力:利用状況と問題のレポートを送信
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gampはこのコンピュータ上のすべてを消去します：設定、サインイン、プレイリスト、スキン。その後終了します。元に戻せません。
-Gamp can't save your settings	Gampは設定を保存できません
-If Gamp closes now, it forgets what changed in your settings and playlist since it last could save them. The disk may be full, or Gamp may not be allowed to write in its own folder.	今Gampを終了すると、最後に保存できた時点より後の設定とプレイリストの変更が失われます。ディスクがいっぱいか、Gampが自分のフォルダに書き込めない可能性があります。
+Gamp can't save your settings	Gampの設定を保存できません
+When Gamp closes, what changed in your settings and playlist since the last save is lost. The disk may be full, or Gamp may not be allowed to write in its own folder.	Gampを終了すると、最後に保存した後の設定とプレイリストの変更は失われます。ディスクがいっぱいか、Gampが自分のフォルダに書き込めない可能性があります。
 Close anyway	それでも終了
 Keep Gamp open	Gampを開いたままにする
 ListenBrainz: {}	ListenBrainz: {}

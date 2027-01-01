@@ -1439,6 +1439,14 @@ impl App {
         let data = self.data_dir.clone();
         #[cfg(target_os = "macos")]
         if let Some(proxy) = self.proxy.clone() {
+            // (Clicks that waited while Gamp was held up: one question is enough.)
+            if matches!(ask, Ask::Unsaved) {
+                let kind = std::mem::discriminant(&ask);
+                if self.asking.contains(&kind) {
+                    return;
+                }
+                self.asking.push(kind);
+            }
             dispatch2::DispatchQueue::main().exec_async(move || {
                 let _ = proxy.send_event(crate::backend::UserEvent::Dialog(crate::dialog::run(ask, &data)));
             });
@@ -2154,7 +2162,7 @@ impl App {
 
     pub fn busy(&self) -> bool {
         // An update on its way, or a stream being connected: nobody has to touch Gamp for it to go on.
-        !self.opening.is_empty() || !self.jobs.is_empty() || self.message_until.is_some() || self.update_coming || self.main.message.as_ref().is_some_and(|m| m.starts_with(tm(CONNECTING))) || self.save_due.is_some() || self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some()
+        !self.opening.is_empty() || !self.jobs.is_empty() || self.message_until.is_some() || self.update_coming || self.main.message.as_ref().is_some_and(|m| m.starts_with(tm(CONNECTING))) || self.save_due.is_some() || self.save_failed.is_some() || self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some()
     }
 
     // ---- pointer --------------------------------------------------------

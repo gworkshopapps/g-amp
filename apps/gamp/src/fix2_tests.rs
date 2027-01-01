@@ -217,6 +217,16 @@ fn a_save_that_keeps_failing_is_said_again() {
     assert!(!said(&mut a), "not every time");
     a.save_failed = Instant::now().checked_sub(Duration::from_secs(61));
     assert!(said(&mut a), "again after a minute");
+    a.main.message = None;
+    (a.message_until, a.save_due) = (None, None);
+    a.stirred = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+    assert!(a.busy(), "left alone, Gamp would sleep and never try again");
+    // An update would close Gamp, and with it what can't be saved.
+    let got = d.join("got");
+    std::fs::create_dir_all(&got).unwrap();
+    std::fs::write(got.join("new"), b"x").unwrap();
+    a.update_apply(&got.join("new"), &serde_json::from_str(r#"{"version":"9.9.9","page":""}"#).unwrap());
+    assert!(!a.quit && a.main.message.take().is_some_and(|m| m.contains("SAVE")) && !got.exists());
     a.data_dir = good;
     assert!(!said(&mut a));
     assert!(a.save_failed.is_none());

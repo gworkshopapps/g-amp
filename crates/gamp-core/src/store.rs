@@ -81,10 +81,10 @@ pub fn on_disk(f: &std::fs::File) -> std::io::Result<()> {
     done
 }
 
-/// EINVAL, ENOTTY, ENOTSUP, EOPNOTSUPP, by number: Rust has no name for 45, the usual one.
+/// EINVAL, ENOTTY, ENOTSUP, ENOSYS, EOPNOTSUPP, by number: Rust has no name for 45, the usual one.
 #[cfg(target_os = "macos")]
 fn unknown(r: &std::io::Result<()>) -> bool {
-    r.as_ref().is_err_and(|e| matches!(e.raw_os_error(), Some(22 | 25 | 45 | 102)))
+    r.as_ref().is_err_and(|e| matches!(e.raw_os_error(), Some(22 | 25 | 45 | 78 | 102)))
 }
 
 /// Writes a file beside the old one and then swaps them, so a full drive or a

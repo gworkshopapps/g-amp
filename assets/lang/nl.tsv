@@ -381,9 +381,9 @@ Turn off	Uitzetten
 Help improve Gamp: send usage and problem reports	Help Gamp verbeteren: gebruiks- en probleemmeldingen versturen
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gamp vergeet alles op deze computer: instellingen, aanmeldingen, afspeellijsten en skins, en sluit dan af. Dit kan niet ongedaan worden gemaakt.
 Gamp can't save your settings	Gamp kan je instellingen niet opslaan
-If Gamp closes now, it forgets what changed in your settings and playlist since it last could save them. The disk may be full, or Gamp may not be allowed to write in its own folder.	Als Gamp nu sluit, vergeet het wat er in je instellingen en afspeellijst is veranderd sinds het voor het laatst kon opslaan. Misschien is de schijf vol, of mag Gamp niet in zijn eigen map schrijven.
+When Gamp closes, what changed in your settings and playlist since the last save is lost. The disk may be full, or Gamp may not be allowed to write in its own folder.	Als Gamp sluit, gaat verloren wat er in je instellingen en afspeellijst is veranderd sinds de laatste keer opslaan. Misschien is de schijf vol, of mag Gamp niet in zijn eigen map schrijven.
 Close anyway	Toch sluiten
-Keep Gamp open	Gamp open houden
+Keep Gamp open	Gamp openhouden
 ListenBrainz: {}	ListenBrainz: {}
 Last.fm: {}	Last.fm: {}
 Approve Gamp on the Last.fm page, then press Finish sign-in.	Geef Gamp toestemming op de Last.fm-pagina en druk daarna op Aanmelden voltooien.
