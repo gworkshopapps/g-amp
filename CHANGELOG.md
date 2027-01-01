@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## 0.3.62 (not released yet)
+## 0.3.62 (2027-01-01)
 
 - Mac: on some network drives, saving a playlist or changing a song's tags in File Info always failed ("Operation not supported"). Both work there now. The songs themselves were never harmed.
 - When Gamp can't save its settings (a full disk, for example), it says so again every minute, keeps trying, and asks before it closes.
