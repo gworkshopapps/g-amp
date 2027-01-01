@@ -380,6 +380,10 @@ Got it	Anladım
 Turn off	Kapat
 Help improve Gamp: send usage and problem reports	Gamp uygulamasını geliştirmeye yardım et: kullanım ve sorun raporları gönder
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gamp bu bilgisayardaki her şeyi unutacak: ayarlar, oturumlar, çalma listeleri ve kaplamalar, sonra kapanacak. Bu geri alınamaz.
+Gamp can't save your settings	Gamp ayarlarınızı kaydedemiyor
+If Gamp closes now, it forgets what changed in your settings and playlist since it last could save them. The disk may be full, or Gamp may not be allowed to write in its own folder.	Gamp şimdi kapanırsa, son kayıttan bu yana ayarlarınızda ve çalma listenizde değişenleri unutur. Disk dolu olabilir ya da Gamp'ın kendi klasörüne yazma izni olmayabilir.
+Close anyway	Yine de kapat
+Keep Gamp open	Gamp açık kalsın
 ListenBrainz: {}	ListenBrainz: {}
 Last.fm: {}	Last.fm: {}
 Approve Gamp on the Last.fm page, then press Finish sign-in.	Last.fm sayfasında Gamp'e izin verin, sonra Girişi tamamla'ya basın.

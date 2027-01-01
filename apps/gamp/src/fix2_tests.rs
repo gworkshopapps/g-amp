@@ -198,3 +198,45 @@ fn a_song_stopped_early_and_played_later_has_the_later_time() {
     let at = q[0]["at"].as_i64().unwrap();
     assert!(at >= begun - 1, "played at {begun}, passed on as {at}: {} s before, when it was stopped the first time", begun - at);
 }
+
+/// Settings that can't be saved: said, and again a minute later, until they can be.
+#[test]
+fn a_save_that_keeps_failing_is_said_again() {
+    let d = dir("cant-save");
+    let mut a = app_in(&d);
+    let good = std::mem::replace(&mut a.data_dir, d.join("file/in-the-way"));
+    std::fs::write(d.join("file"), b"x").unwrap();
+    let mut said = |a: &mut App| {
+        a.main.message = None;
+        a.changed();
+        a.save_due = Some(Instant::now());
+        a.save_tick();
+        a.main.message.take().is_some_and(|m| m.contains("SAVE"))
+    };
+    assert!(said(&mut a));
+    assert!(!said(&mut a), "not every time");
+    a.save_failed = Instant::now().checked_sub(Duration::from_secs(61));
+    assert!(said(&mut a), "again after a minute");
+    a.data_dir = good;
+    assert!(!said(&mut a));
+    assert!(a.save_failed.is_none());
+}
+
+/// Closing then: asked first (here nobody could be asked, so it closes), and only a yes closes it.
+#[test]
+fn closing_with_unsaved_settings_waits_for_a_yes() {
+    use crate::dialog::{Answer, Ask};
+    let d = dir("unsaved");
+    let mut a = app_in(&d);
+    let no = || Answer { ask: Ask::Unsaved, paths: Vec::new(), yes: false };
+    a.answered(no());
+    assert!(!a.quit);
+    a.answered(Answer { yes: true, ..no() });
+    assert!(a.quit);
+    a.quit = false;
+    a.answered(Answer { ask: Ask::Unasked(Box::new(Ask::Unsaved)), ..no() });
+    assert!(a.quit, "nothing to ask with: Gamp could never be closed");
+    a.quit = false;
+    a.close();
+    assert!(a.quit && d.join("session.json").exists());
+}

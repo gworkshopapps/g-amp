@@ -63,6 +63,30 @@ pub fn read_kept<T: DeserializeOwned>(path: &Path) -> Option<T> {
     None
 }
 
+/// Waits until a file is on its disk. A Mac asks the drive itself to finish,
+/// which many network drives don't know ("Operation not supported"): there it's
+/// the plain `fsync`, or nothing could ever be saved on them. One that doesn't
+/// know that either is taken at its word; a real error stays one.
+pub fn on_disk(f: &std::fs::File) -> std::io::Result<()> {
+    let done = f.sync_all();
+    #[cfg(target_os = "macos")]
+    if unknown(&done) {
+        unsafe extern "C" {
+            fn fsync(fd: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        // SAFETY: a plain system call on a file that is open for as long as `f` is borrowed.
+        let plain = if unsafe { fsync(std::os::fd::AsRawFd::as_raw_fd(f)) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+        return if unknown(&plain) { Ok(()) } else { plain };
+    }
+    done
+}
+
+/// EINVAL, ENOTTY, ENOTSUP, EOPNOTSUPP, by number: Rust has no name for 45, the usual one.
+#[cfg(target_os = "macos")]
+fn unknown(r: &std::io::Result<()>) -> bool {
+    r.as_ref().is_err_and(|e| matches!(e.raw_os_error(), Some(22 | 25 | 45 | 102)))
+}
+
 /// Writes a file beside the old one and then swaps them, so a full drive or a
 /// crash in the middle leaves the old one as it was.
 pub fn write_beside(path: &Path, bytes: &[u8], secret: bool) -> std::io::Result<()> {
@@ -81,7 +105,7 @@ pub fn write_beside(path: &Path, bytes: &[u8], secret: bool) -> std::io::Result<
     let _ = secret;
     let saved = o.open(&tmp).and_then(|mut f| {
         f.write_all(bytes)?;
-        f.sync_all()
+        on_disk(&f)
     });
     let saved = saved.and_then(|_| std::fs::rename(&tmp, path));
     if saved.is_err() {
@@ -145,7 +169,9 @@ pub async fn write_json<T: Serialize>(name: &str, value: &T, secret: bool) -> an
         let mut f = create(&tmp, secret).await?;
         f.write_all(&bytes).await?;
         // On the disk before it takes the old one's place, so a power cut leaves one or the other.
-        f.sync_all().await?;
+        f.flush().await?;
+        let f = f.into_std().await;
+        tokio::task::spawn_blocking(move || on_disk(&f)).await??;
         tokio::fs::rename(&tmp, &path).await
     };
     if let Err(e) = saved.await {
@@ -244,6 +270,27 @@ mod tests {
         assert!(r.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Run with GAMP_TEST_SHARE=<a mounted network share> it is the real thing: a
+    /// Mac's `sync_all` fails on a Samba share.
+    #[test]
+    fn a_network_drive_takes_a_save() {
+        let dir = std::env::var_os("GAMP_TEST_SHARE").map_or_else(std::env::temp_dir, Into::into);
+        let path = dir.join(format!("gamp-share-{}.m3u8", std::process::id()));
+        for text in [b"one", b"two"] {
+            super::write_beside(&path, text, false).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), text);
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_drive_that_does_not_know_how_is_let_off() {
+        let e = |n| super::unknown(&Err(std::io::Error::from_raw_os_error(n)));
+        assert!(e(45) && e(102) && e(22));
+        assert!(!e(28) && !e(5) && !e(13) && !super::unknown(&Ok(())), "a full disk, a broken one, no permission");
     }
 
     #[test]

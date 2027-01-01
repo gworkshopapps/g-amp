@@ -204,8 +204,8 @@ pub struct App {
     pub(crate) pending_stream: bool,
     /// The song the station says it plays.
     station: Option<String>,
-    /// The session couldn't be saved last time.
-    pub(crate) save_failed: bool,
+    /// The session couldn't be saved last time: when that was last said.
+    pub(crate) save_failed: Option<Instant>,
     /// Files still being read, in the order they were opened.
     pub(crate) opening: std::collections::VecDeque<Opening>,
     pub(crate) open_wait: Duration,
@@ -437,7 +437,7 @@ impl App {
             modern: true,
             pending_stream: false,
             station: None,
-            save_failed: false,
+            save_failed: None,
             batch: None,
             pending_refresh: None,
             pending_scan: None,
@@ -1555,10 +1555,13 @@ impl App {
                 }
             }
             Ask::Forget if a.yes => self.forget_everything(),
+            Ask::Unsaved if a.yes => self.quit = true,
             // Nothing to show it with: no answer, so nothing is taken for one.
             Ask::Unasked(ask) => {
                 self.asking.retain(|k| *k != std::mem::discriminant(&*ask));
-                if !matches!(*ask, Ask::Stats) {
+                if matches!(*ask, Ask::Unsaved) {
+                    self.quit = true; // (or Gamp could never be closed)
+                } else if !matches!(*ask, Ask::Stats) {
                     self.say("CAN'T ASK: INSTALL ZENITY");
                 }
             }
@@ -2370,7 +2373,7 @@ impl App {
                     VisMode::Off => VisMode::Analyzer,
                 }
             }
-            Control::Close => self.quit = true,
+            Control::Close => self.close(),
             Control::Update => self.update_install(),
             Control::Minimize => {
                 for w in self.wins.values().filter(|w| w.visible) {
@@ -2880,7 +2883,7 @@ impl App {
         let path = with_ending(path, "m3u8");
         match gamp_core::store::write_beside(&path, self.m3u().as_bytes(), false) {
             Ok(()) => self.say_f("SAVED PLAYLIST: {}", &[&path.file_stem().unwrap_or_default().to_string_lossy()]),
-            Err(e) => self.say_f("CAN'T SAVE: {}", &[&e]),
+            Err(e) => self.cant_save("playlist", &e),
         }
     }
 
@@ -3468,7 +3471,7 @@ impl App {
             "vis:analyzer" => self.main.vis_mode = VisMode::Analyzer,
             "vis:scope" => self.main.vis_mode = VisMode::Oscilloscope,
             "vis:off" => self.main.vis_mode = VisMode::Off,
-            "exit" => self.quit = true,
+            "exit" => self.close(),
             "misc:html" => self.html_playlist(),
             "list:file" => self.ask(Ask::PlaylistFile),
             "drop:find" => self.drop_find(true),
@@ -3625,7 +3628,7 @@ impl App {
         if cmd.is_none() && ctrl && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("z")) {
             self.undo_playlist();
         } else if matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("q")) && self.modifiers.super_key() {
-            self.quit = true;
+            self.close();
         } else if let Some(id) = cmd {
             self.menu_action(id, None);
         }

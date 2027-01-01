@@ -475,7 +475,8 @@ impl App {
         if english.starts_with("CAN'T") {
             // The wording without what filled it in (titles, names): never the music.
             // Can't play: reported where it happens, with the file's type (see app.rs).
-            if text != "CAN'T PLAY: {}" {
+            // Can't save: in `cant_save`, with what it was.
+            if text != "CAN'T PLAY: {}" && text != "CAN'T SAVE: {}" {
                 self.problem(text, None);
             }
             self.last_error = Some(english);
@@ -486,6 +487,13 @@ impl App {
         let secs = (text.chars().count() as u64 * 22 / 100 + 3).max(5);
         self.message_until = Some(std::time::Instant::now() + Duration::from_secs(secs));
         self.mark(crate::app::Kind::Main);
+    }
+
+    /// `what` is one of Gamp's own words; the report has it and the kind of error,
+    /// never the error's text.
+    pub(crate) fn cant_save(&mut self, what: &'static str, e: &std::io::Error) {
+        self.problem("CAN'T SAVE: {}", Some(crate::stats::why_io(what, e)));
+        self.say_f("CAN'T SAVE: {}", &[e]);
     }
 
     /// Downloads the new version, then installs it.

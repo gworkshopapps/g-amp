@@ -282,7 +282,7 @@ Old playlists open, and G-Drop has cleaner looks.
 
 ## 0.3.31 (2026-12-02)
 
-Usage and problem reports, the same way as the other G Workshop apps, and nothing that identifies you.
+Usage and problem reports, the same way as the other GWorkshop apps, and nothing that identifies you.
 
 - **Usage and problem reports:** Gamp sends a count each time it starts (version, system, language) and a short report when something goes wrong. A report holds only one of Gamp's own fixed messages, or the place in Gamp's code where it crashed. Never your music, file names, song titles, accounts or addresses. No account, no number for your copy of Gamp, no IP address.
 - **Your choice:** Gamp tells you on first start. Right-click › Options › Help improve Gamp: send usage and problem reports turns them off.

@@ -1,4 +1,4 @@
-//! Usage and problem reports, the same as the other G Workshop apps (GCarve,
+//! Usage and problem reports, the same as the other GWorkshop apps (GCarve,
 //! GBurn, GSketch) and to the same server: a count each time Gamp opens
 //! (with its version, system and language) and a short report when
 //! something goes wrong (only wording Gamp itself holds, never what filled
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// G Workshop's server, as the other apps use.
+/// GWorkshop's server, as the other apps use.
 const BASE: &str = "https://gcarve.app";
 /// Where Gamp 0.3.30 kept per-install stats; still erases them on request.
 const OLD: &str = "https://gampapp.com/api/stats/delete";
@@ -126,6 +126,15 @@ pub fn why(error: &str, kind: Option<&str>) -> String {
     }
 }
 
+/// The same for a file that couldn't be written: what it was (Gamp's own word)
+/// and the error's kind by name and number, whatever language the system speaks.
+pub fn why_io(what: &'static str, e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(n) => format!("{what}: {:?}, os error {n}", e.kind()),
+        None => format!("{what}: {:?}", e.kind()),
+    }
+}
+
 /// What macOS and Linux say when a disk, stick or network share stops answering.
 const DRIVE: &str = "input/output error";
 
@@ -178,7 +187,15 @@ fn reason(error: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{safe, shown, why};
+    use super::{safe, shown, why, why_io};
+
+    #[test]
+    fn a_failed_save_says_what_and_why_without_its_text() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(why_io("playlist", &Error::new(ErrorKind::PermissionDenied, "/Users/ann/Wish.m3u8")), "playlist: PermissionDenied");
+        #[cfg(unix)]
+        assert_eq!(why_io("session", &Error::from_raw_os_error(28)), "session: StorageFull, os error 28");
+    }
 
     #[test]
     fn reasons_are_gamps_own_words() {

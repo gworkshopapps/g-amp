@@ -291,7 +291,7 @@ fn in_a_copy(path: &std::path::Path, change: impl Fn(&std::path::Path) -> Result
                 }
                 #[cfg(not(any(target_os = "macos", windows)))]
                 let _ = &made;
-                f.sync_all()
+                gamp_core::store::on_disk(&f)
             }).and_then(|()| std::fs::rename(&copy, path)).map_err(|e| e.to_string())
     });
     if done.is_err() {

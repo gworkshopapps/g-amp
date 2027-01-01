@@ -380,6 +380,10 @@ Got it	Ho capito
 Turn off	Disattiva
 Help improve Gamp: send usage and problem reports	Aiuta a migliorare Gamp: invia segnalazioni di utilizzo e di problemi
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gamp dimenticherà tutto su questo computer: impostazioni, accessi, playlist e skin, poi si chiuderà. Non si può annullare.
+Gamp can't save your settings	Gamp non può salvare le tue impostazioni
+If Gamp closes now, it forgets what changed in your settings and playlist since it last could save them. The disk may be full, or Gamp may not be allowed to write in its own folder.	Se Gamp si chiude ora, dimenticherà ciò che è cambiato nelle impostazioni e nella playlist dall'ultimo salvataggio. Il disco potrebbe essere pieno, o Gamp potrebbe non avere il permesso di scrivere nella propria cartella.
+Close anyway	Chiudi comunque
+Keep Gamp open	Tieni aperto Gamp
 ListenBrainz: {}	ListenBrainz: {}
 Last.fm: {}	Last.fm: {}
 Approve Gamp on the Last.fm page, then press Finish sign-in.	Autorizza Gamp nella pagina di Last.fm, poi premi Completa l'accesso.

@@ -380,6 +380,10 @@ Got it	知道了
 Turn off	关闭
 Help improve Gamp: send usage and problem reports	帮助改进 Gamp:发送使用情况和问题报告
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gamp 将清除这台电脑上的一切：设置、登录、播放列表和皮肤，然后关闭。此操作无法撤销。
+Gamp can't save your settings	Gamp 无法保存你的设置
+If Gamp closes now, it forgets what changed in your settings and playlist since it last could save them. The disk may be full, or Gamp may not be allowed to write in its own folder.	如果现在关闭 Gamp，自上次成功保存以来对设置和播放列表的更改将会丢失。可能是磁盘已满，或者 Gamp 没有写入自己文件夹的权限。
+Close anyway	仍然关闭
+Keep Gamp open	保持 Gamp 打开
 ListenBrainz: {}	ListenBrainz：{}
 Last.fm: {}	Last.fm：{}
 Approve Gamp on the Last.fm page, then press Finish sign-in.	请在 Last.fm 页面上批准 Gamp，然后点“完成登录”。

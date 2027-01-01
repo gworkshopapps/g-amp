@@ -136,17 +136,30 @@ impl App {
             let due = self.save_due.take().is_some();
             self.last_save = Instant::now();
             // (Once a minute everything, in case something changed without a word.)
-            let all = due || self.save_failed || self.saved.1 != self.playlist.current || self.saved.0.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+            let all = due || self.save_failed.is_some() || self.saved.1 != self.playlist.current || self.saved.0.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
             let done = if all { self.save_changes() } else { self.save_place() };
             if let Err(e) = done {
-                // Said once: it's tried again every few seconds.
-                if !std::mem::replace(&mut self.save_failed, true) {
+                // It's tried again every few seconds, and said once a minute: closed
+                // like this, Gamp would forget what changed.
+                if self.save_failed.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                    self.save_failed = Some(Instant::now());
                     log::warn!("the session can't be saved: {e}");
-                    self.say_f("CAN'T SAVE: {}", &[&e]);
+                    self.cant_save("session", &e);
                 }
             } else {
-                self.save_failed = false;
+                self.save_failed = None;
             }
+        }
+    }
+
+    /// Somebody closes Gamp: when that would lose something, it asks first.
+    pub(crate) fn close(&mut self) {
+        match self.try_save() {
+            Err(e) if self.proxy.is_some() => {
+                log::warn!("the session can't be saved: {e}");
+                self.ask(crate::dialog::Ask::Unsaved);
+            }
+            _ => self.quit = true,
         }
     }
 
@@ -179,7 +192,7 @@ impl App {
         self.save_place()
     }
 
-    fn try_save(&self) -> std::io::Result<()> {
+    pub(crate) fn try_save(&self) -> std::io::Result<()> {
         self.write_all(&self.snapshot())?;
         self.save_place()
     }

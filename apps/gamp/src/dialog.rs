@@ -28,6 +28,8 @@ pub enum Ask {
     Stats,
     /// Delete my data? (yes: delete).
     Forget,
+    /// Closing, and the settings can't be saved (yes: close all the same).
+    Unsaved,
     /// This one couldn't be shown (Linux, with nothing to show it with).
     #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     Unasked(Box<Ask>),
@@ -37,7 +39,7 @@ impl Ask {
     /// A question with two buttons, not a file dialog.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn is_question(&self) -> bool {
-        matches!(self, Ask::Update(_) | Ask::Stats | Ask::Forget)
+        matches!(self, Ask::Update(_) | Ask::Stats | Ask::Forget | Ask::Unsaved)
     }
 }
 
@@ -127,6 +129,19 @@ pub fn question_front(on_top: bool) {
     }
 }
 
+fn unsaved() -> (&'static str, &'static str) {
+    (t("Gamp can't save your settings"), t("If Gamp closes now, it forgets what changed in your settings and playlist since it last could save them. The disk may be full, or Gamp may not be allowed to write in its own folder."))
+}
+
+/// ⌘Q or a logout: too late to ask, and waiting here would hold up the logout.
+/// So another program says it, and Gamp closes.
+#[cfg(target_os = "macos")]
+pub fn tell_unsaved() {
+    let (title, text) = unsaved();
+    let script = "on run a\ndisplay alert (item 1 of a) message (item 2 of a) as warning\nend run";
+    let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", script, title, text]).spawn();
+}
+
 /// Shows the dialog and waits for it. `data`: Gamp's folder, where saved
 /// playlists and presets go.
 pub fn run(ask: Ask, data: &Path) -> Answer {
@@ -154,6 +169,11 @@ pub fn run(ask: Ask, data: &Path) -> Answer {
         Ask::SavePreset => save(t("Save equalizer preset"), "presets", t("Winamp EQ preset"), "eqf", &format!("{}.eqf", t("My preset"))),
         Ask::Update(text) => {
             answer = question(false, t("A new Gamp is out"), text, t("Update now"), t("Later"));
+            Vec::new()
+        }
+        Ask::Unsaved => {
+            let (title, text) = unsaved();
+            answer = question(true, title, text, t("Close anyway"), t("Keep Gamp open"));
             Vec::new()
         }
         Ask::Unasked(_) => Vec::new(),

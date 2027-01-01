@@ -380,6 +380,10 @@ Got it	Đã hiểu
 Turn off	Tắt
 Help improve Gamp: send usage and problem reports	Giúp cải thiện Gamp: gửi báo cáo sử dụng và sự cố
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gamp sẽ xóa mọi thứ trên máy tính này: cài đặt, thông tin đăng nhập, danh sách phát và skin, rồi đóng lại. Không thể hoàn tác.
+Gamp can't save your settings	Gamp không thể lưu cài đặt của bạn
+If Gamp closes now, it forgets what changed in your settings and playlist since it last could save them. The disk may be full, or Gamp may not be allowed to write in its own folder.	Nếu Gamp đóng bây giờ, nó sẽ quên những gì đã thay đổi trong cài đặt và danh sách phát kể từ lần lưu gần nhất. Có thể ổ đĩa đã đầy, hoặc Gamp không được phép ghi vào thư mục của chính nó.
+Close anyway	Vẫn đóng
+Keep Gamp open	Giữ Gamp mở
 ListenBrainz: {}	ListenBrainz: {}
 Last.fm: {}	Last.fm: {}
 Approve Gamp on the Last.fm page, then press Finish sign-in.	Cho phép Gamp trên trang Last.fm, rồi nhấn Hoàn tất đăng nhập.

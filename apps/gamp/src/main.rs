@@ -99,7 +99,14 @@ impl ApplicationHandler<UserEvent> for Shell {
     /// exit paths save already, this one didn't.
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         self.app.finish_saving();
-        self.app.save_session();
+        if let Err(e) = self.app.try_save() {
+            log::warn!("the session can't be saved: {e}");
+            // (Closed by its own button or menu, Gamp has asked.)
+            #[cfg(target_os = "macos")]
+            if !self.app.quit {
+                dialog::tell_unsaved();
+            }
+        }
     }
 
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -136,7 +143,7 @@ impl ApplicationHandler<UserEvent> for Shell {
         match event {
             WindowEvent::CloseRequested => {
                 if k == Kind::Main {
-                    app.quit = true;
+                    app.close();
                 } else if let Kind::Menu(_) = k {
                     app.close_menus();
                 } else if k == Kind::Jump {
