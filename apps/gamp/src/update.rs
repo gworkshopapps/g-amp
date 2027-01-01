@@ -476,7 +476,7 @@ impl App {
             // The wording without what filled it in (titles, names): never the music.
             // Can't play: reported where it happens, with the file's type (see app.rs).
             // Can't save: in `cant_save`, with what it was.
-            if text != "CAN'T PLAY: {}" && text != "CAN'T SAVE: {}" {
+            if text.starts_with("CAN'T") && text != "CAN'T PLAY: {}" && text != "CAN'T SAVE: {}" {
                 self.problem(text, None);
             }
             self.last_error = Some(english);
