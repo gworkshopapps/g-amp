@@ -66,17 +66,19 @@ fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> Opti
 fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> Option<bool> {
     use std::process::Command;
     // (No picture: zenity 3 and 4 call that option by different names, and refuse the other's.)
-    let start = std::time::Instant::now();
-    let zenity = Command::new("zenity").args(["--no-markup", "--question", "--title", title, "--text", text, "--ok-label", yes, "--cancel-label", no]).output();
+    let zenity = || Command::new("zenity").args(["--no-markup", "--question", "--title", title, "--text", text, "--ok-label", yes, "--cancel-label", no]).output();
     let kdialog = || Command::new("kdialog").args(["--title", title, "--yes-label", yes, "--no-label", no, if warning { "--warningyesno" } else { "--yesno" }, text]).output();
     // 0 is yes, 1 no or closed; anything else: it couldn't ask.
-    let said = |o: std::io::Result<std::process::Output>| match o.map(|o| o.status.code()) {
-        Ok(Some(0)) => Some(true),
-        // (At once, it's zenity that couldn't open its window: nobody has said no.)
-        Ok(Some(1)) if start.elapsed() > std::time::Duration::from_millis(300) => Some(false),
-        _ => None,
+    let said = |ask: &dyn Fn() -> std::io::Result<std::process::Output>| {
+        let start = std::time::Instant::now();
+        match ask().map(|o| o.status.code()) {
+            Ok(Some(0)) => Some(true),
+            // (At once, it's a window that couldn't open: nobody has said no.)
+            Ok(Some(1)) if start.elapsed() > std::time::Duration::from_millis(300) => Some(false),
+            _ => None,
+        }
     };
-    let answer = said(zenity).or_else(|| said(kdialog()));
+    let answer = said(&zenity).or_else(|| said(&kdialog));
     if answer.is_none() {
         log::warn!("neither zenity nor kdialog could ask");
     }
@@ -91,14 +93,14 @@ fn question(warning: bool, title: &str, text: &str, yes: &str, no: &str) -> Opti
     use objc2_foundation::NSString;
     let Some(mtm) = objc2::MainThreadMarker::new() else { return Some(false) };
     let alert = NSAlert::new(mtm);
-    // ⌘Q and a logout go ahead while it's open.
-    alert.window().setPreventsApplicationTerminationWhenModal(false);
     alert.setAlertStyle(if warning { NSAlertStyle::Warning } else { NSAlertStyle::Informational });
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(text));
     alert.addButtonWithTitle(&NSString::from_str(yes));
     // Escape says no, whatever the button is called.
     alert.addButtonWithTitle(&NSString::from_str(no)).setKeyEquivalent(&NSString::from_str("\u{1b}"));
+    // ⌘Q and a logout go ahead while it's open.
+    alert.window().setPreventsApplicationTerminationWhenModal(false);
     Some(alert.runModal() == NSAlertFirstButtonReturn)
 }
 

@@ -254,6 +254,9 @@ async fn reqwest_json(port: u16, path: &str, body: Option<serde_json::Value>) ->
 
 /// Opens a page in the system's web browser (sign-ins happen there).
 pub fn open_in_browser(url: &str) {
+    if cfg!(test) {
+        return;
+    }
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(url).spawn();
     #[cfg(windows)]
